@@ -113,13 +113,17 @@ function downsample<T>(rows: T[], maxPoints: number): T[] {
 
 export interface SeriesOptions {
   range?: string;
+  /** Início e fim de uma janela personalizada (ISO 8601). Têm prioridade sobre `range`. */
+  start?: string | null;
+  end?: string | null;
   fromId?: number | null;
   toId?: number | null;
   maxPoints?: number;
 }
 
 export async function getSeries(options: SeriesOptions = {}): Promise<SeriesResponse> {
-  const range = options.range ?? '24h';
+  const hasDateWindow = Boolean(options.start || options.end);
+  const range = options.range ?? (hasDateWindow ? 'custom' : '24h');
   const maxPoints = Math.min(Math.max(options.maxPoints ?? 400, 2), 2000);
   const to = options.toId ? await getSnapshot(options.toId) : await getLatestSnapshot();
   const empty: SeriesResponse = {
@@ -138,6 +142,19 @@ export async function getSeries(options: SeriesOptions = {}): Promise<SeriesResp
     if (!from) throw new ApiError(404, 'Snapshot inicial não encontrado');
     if (from.id > to.id) throw new ApiError(400, 'O snapshot inicial deve ser anterior ao final');
     rows = (await dbQuery<Row>('SELECT * FROM snapshots WHERE id >= ? AND id <= ? ORDER BY id ASC', [from.id, to.id])).map(mapSnapshot);
+  } else if (hasDateWindow) {
+    const startMs = options.start ? Date.parse(options.start) : null;
+    const endMs = options.end ? Date.parse(options.end) : null;
+    if (options.start && !Number.isFinite(startMs)) throw new ApiError(400, 'Data inicial inválida');
+    if (options.end && !Number.isFinite(endMs)) throw new ApiError(400, 'Data final inválida');
+    if (startMs !== null && endMs !== null && startMs > endMs) throw new ApiError(400, 'A data inicial deve ser anterior à data final');
+    const startIso = startMs !== null ? new Date(startMs).toISOString() : null;
+    const endIso = endMs !== null ? new Date(endMs).toISOString() : to.collectedAt;
+    rows = startIso
+      ? (
+          await dbQuery<Row>('SELECT * FROM snapshots WHERE collected_at >= ? AND collected_at <= ? AND id <= ? ORDER BY id ASC', [startIso, endIso, to.id])
+        ).map(mapSnapshot)
+      : (await dbQuery<Row>('SELECT * FROM snapshots WHERE collected_at <= ? AND id <= ? ORDER BY id ASC', [endIso, to.id])).map(mapSnapshot);
   } else if (range === 'all') {
     rows = (await dbQuery<Row>('SELECT * FROM snapshots WHERE id <= ? ORDER BY id ASC', [to.id])).map(mapSnapshot);
   } else {

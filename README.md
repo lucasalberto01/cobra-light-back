@@ -6,7 +6,7 @@ Este repositório é **somente backend**. O dashboard fica no repositório separ
 
 - **Stack:** Node.js 22.5+ (recomendado 24), TypeScript, Express 5, PostgreSQL (produção) / SQLite (fallback local), Redis (cache opcional), SSE.
 - **Fontes:** APIs públicas do [Mapa de Ocorrências da Light](https://mapa-ocorrencias.light.com.br/) (REN 1137) + GeoJSON oficial de bairros.
-- **Testes:** Vitest — 6 arquivos, 53 testes.
+- **Testes:** Vitest - 6 arquivos, 54 testes.
 - **Acesso:** leitura pública; coletas manuais e alterações de configuração exigem `ADMIN_TOKEN` (veja [Configurações](#configurações)).
 
 ---
@@ -79,7 +79,7 @@ Todas as rotas retornam JSON, exceto `/api/stream` (`text/event-stream`) e `/api
 | GET | `/` | Identificação da API e links |
 | GET | `/api/health` | Status, versão, último snapshot e estado do coletor |
 | GET | `/api/overview` | Visão geral: snapshot atual/anterior, histórico de 24h, rankings, situações, duração, cobertura |
-| GET | `/api/series?range=24h&from=&to=&maxPoints=` | Série temporal (`1h`, `6h`, `12h`, `24h`, `7d`, `30d`, `all`) ou intervalo por ids de snapshot |
+| GET | `/api/series?range=24h&start=&end=&from=&to=&maxPoints=` | Série temporal (`1h`, `6h`, `12h`, `24h`, `7d`, `30d`, `all`), janela personalizada por data/hora ISO (`start`/`end`, resposta com `range: "custom"`) ou intervalo por ids de snapshot (`from`/`to`) |
 | GET | `/api/regions?level=municipality\|neighborhood&snapshot=&compareId=&compare=previous\|first\|none` | Ranking regional com comparação |
 | GET | `/api/region-detail?level=&key=&snapshot=&compareId=&compare=` | Região: métricas, delta, histórico e ocorrências |
 | GET | `/api/occurrences?snapshot=&q=&municipality=&neighborhood=&situation=&type=&team=any\|with\|without&minAffected=&sort=&order=&page=&pageSize=` | Ocorrências com facetas e resumo do filtro (`pageSize` até 5000 para exportação) |
@@ -211,7 +211,7 @@ Padrões: `atenção ≥ 1`, `elevado ≥ 25`, `crítico ≥ 100`, `extremo ≥ 
 ## Testes
 
 ```bash
-npm test             # Vitest: 6 arquivos, 53 testes
+npm test             # Vitest: 6 arquivos, 54 testes
 npm run test:watch
 npm run typecheck
 npm run verify       # typecheck + testes + build de produção

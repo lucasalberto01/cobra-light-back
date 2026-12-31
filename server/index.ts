@@ -136,7 +136,9 @@ app.get('/api/overview', asyncRoute(async (req, res) => {
 app.get('/api/series', asyncRoute(async (req, res) => {
   const result = await cachedJson(`series:${req.originalUrl}`, () =>
     getSeries({
-      range: strParam(req.query.range) ?? '24h',
+      range: strParam(req.query.range),
+      start: strParam(req.query.start),
+      end: strParam(req.query.end),
       fromId: intParam(req.query.from),
       toId: intParam(req.query.to),
       maxPoints: intParam(req.query.maxPoints) ?? 400,

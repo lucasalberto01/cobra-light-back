@@ -157,6 +157,36 @@ describe('séries temporais e visão geral', () => {
     await expectApiError(async () => analytics.getSeries({ fromId: 999, toId: 1 }), 404, 'Snapshot inicial');
   });
 
+  it('filtra a série por janela personalizada de data e hora (start/end)', async () => {
+    const middle = await analytics.getSeries({ start: '2026-12-31T17:10:00.000Z', end: '2026-12-31T17:40:00.000Z' });
+    expect(middle.range).toBe('custom');
+    expect(middle.snapshotsInRange).toBe(1);
+    expect(middle.points.map((p) => p.snapshotId)).toEqual([2]);
+    expect(middle.first?.id).toBe(2);
+    expect(middle.last?.id).toBe(2);
+    expect(middle.stats.avgIntervalSeconds).toBeNull();
+
+    const inclusive = await analytics.getSeries({ start: T1, end: T2 });
+    expect(inclusive.points.map((p) => p.snapshotId)).toEqual([1, 2]);
+
+    const onlyStart = await analytics.getSeries({ start: '2026-12-31T17:30:00.000Z' });
+    expect(onlyStart.range).toBe('custom');
+    expect(onlyStart.points.map((p) => p.snapshotId)).toEqual([2, 3]);
+
+    const onlyEnd = await analytics.getSeries({ end: '2026-12-31T17:20:00.000Z' });
+    expect(onlyEnd.points.map((p) => p.snapshotId)).toEqual([1]);
+
+    const earlierDay = await analytics.getSeries({ start: '2026-12-30T00:00:00.000Z', end: '2026-12-30T23:59:59.000Z' });
+    expect(earlierDay.points).toEqual([]);
+    expect(earlierDay.snapshotsInRange).toBe(0);
+    expect(earlierDay.first).toBeNull();
+    expect(earlierDay.last?.id).toBe(3);
+
+    await expectApiError(async () => analytics.getSeries({ start: 'nao-e-data' }), 400, 'Data inicial');
+    await expectApiError(async () => analytics.getSeries({ end: '2026-12-31T99:99:00Z' }), 400, 'Data final');
+    await expectApiError(async () => analytics.getSeries({ start: T3, end: T1 }), 400, 'anterior');
+  });
+
   it('resume o overview com KPIs, rankings, situações, duração e cobertura', async () => {
     const overview = await analytics.getOverview();
     expect(overview.snapshot.id).toBe(3);
