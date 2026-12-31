@@ -6,7 +6,7 @@ Este repositório é **somente backend**. O dashboard fica no repositório separ
 
 - **Stack:** Node.js 22.5+ (recomendado 24), TypeScript, Express 5, PostgreSQL (produção) / SQLite (fallback local), Redis (cache opcional), SSE.
 - **Fontes:** APIs públicas do [Mapa de Ocorrências da Light](https://mapa-ocorrencias.light.com.br/) (REN 1137) + GeoJSON oficial de bairros.
-- **Testes:** Vitest — 6 arquivos, 49 testes.
+- **Testes:** Vitest — 6 arquivos, 50 testes.
 - **Acesso:** leitura pública; coletas manuais e alterações de configuração exigem `ADMIN_TOKEN` (veja [Configurações](#configurações)).
 
 ---
@@ -164,6 +164,10 @@ A primeira coleta é a linha de base e **não gera eventos**. Eventos são imut�
 
 As equipes são extraídas de `occurrences.teams_json` (códigos como `V42161`). O resumo (`/api/teams`) percorre o histórico uma vez e depois é atualizado de forma incremental em memória a cada nova coleta; `avgDurationHours` é a média da duração informada na última coleta em que a equipe estava em cada ocorrência. O detalhe (`/api/teams/:team`) compara as coletas em ordem para detectar **entradas** (primeira aparição ou retorno após ausência) e **saídas** (equipe some da ocorrência ou a ocorrência sai da lista ativa, usando a coleta seguinte como horário), além de agregar os bairros visitados e o histórico de cada ocorrência atendida. Códigos inválidos retornam `400`; equipe inexistente retorna `404`.
 
+### Coletas repetidas sem mudança na fonte
+
+O coletor continua registrando uma coleta por ciclo mesmo quando a Light mantém os mesmos horários de atualização das fontes e os mesmos totais. Para não mostrar `vs. coleta anterior = 0` indefinidamente, a comparação padrão de `/api/overview` (`baselineForDelta`), `/api/regions`, `/api/region-detail` e `/api/teams` ignora essas repetições e usa a última coleta anterior em que a fonte realmente mudou; o campo `previous` continua sendo o snapshot imediatamente anterior. O `/api/diff` continua comparando exatamente as duas coletas escolhidas (e mostra diff vazio se forem idênticas).
+
 ### Comparador (`/api/diff`)
 
 Compara diretamente duas coletas quaisquer:
@@ -203,7 +207,7 @@ Padrões: `atenção ≥ 1`, `elevado ≥ 25`, `crítico ≥ 100`, `extremo ≥ 
 ## Testes
 
 ```bash
-npm test             # Vitest: 6 arquivos, 49 testes
+npm test             # Vitest: 6 arquivos, 50 testes
 npm run test:watch
 npm run typecheck
 npm run verify       # typecheck + testes + build de produção

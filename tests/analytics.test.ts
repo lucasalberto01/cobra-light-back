@@ -31,7 +31,8 @@ async function seed() {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
   await dbRun(insSnapshot, [1, T1, SRC1, SRC1, SRC1, SRC1, 100, 10_000, 99.0, 4, 5, 100.5, 24, 'Normal', 250]);
   await dbRun(insSnapshot, [2, T2, '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', 60, 10_000, 99.4, 4, 4, 80.25, 20, 'Normal', 300]);
-  await dbRun(insSnapshot, [3, T3, '2026-12-31T17:40:00.000Z', '2026-12-31T17:40:00.000Z', '2026-12-31T17:40:00.000Z', '2026-12-31T17:40:00.000Z', 60, 10_000, 99.4, 4, 4, 80.25, 20, 'Normal', 180]);
+  // A coleta 3 repete a fonte da coleta 2 (mesmos horários de atualização e mesmos totais).
+  await dbRun(insSnapshot, [3, T3, '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', 60, 10_000, 99.4, 4, 4, 80.25, 20, 'Normal', 180]);
 
   const insMun = `INSERT INTO municipalities (
       snapshot_id, municipality_key, municipality, occurrences, affected, clients, pct_with_power, chi, duration_hours, teams, status, source_updated_at
@@ -160,25 +161,26 @@ describe('séries temporais e visão geral', () => {
     const overview = await analytics.getOverview();
     expect(overview.snapshot.id).toBe(3);
     expect(overview.previous?.id).toBe(2);
-    expect(overview.baselineForDelta?.id).toBe(2);
+    // a coleta 2 repetia a fonte da 1; a base de comparação ignora a repetição
+    expect(overview.baselineForDelta?.id).toBe(1);
     expect(overview.history.map((p) => p.snapshotId)).toEqual([1, 2, 3]);
     expect(overview.thresholds).toEqual(DEFAULT_THRESHOLDS);
 
     // top bairros por clientes sem energia na coleta atual
-    expect(overview.topNeighborhoods.map((r) => [r.name, r.affected])).toEqual([
-      ['GAVEA', 35],
-      ['TIJUCA', 15],
-      ['COPACABANA', 10],
+    expect(overview.topNeighborhoods.map((r) => [r.name, r.affected, r.delta?.affected])).toEqual([
+      ['GAVEA', 35, 15],
+      ['TIJUCA', 15, -5],
+      ['COPACABANA', 10, -30],
     ]);
-    expect(overview.topNeighborhoods.every((r) => r.delta?.affected === 0)).toBe(true);
     expect(overview.topNeighborhoods[0]).toMatchObject({ impact: 'high', level: 'neighborhood', municipality: 'RIO DE JANEIRO', matched: true });
-    expect(overview.topNeighborhoods[0].delta).toMatchObject({ affected: 0, occurrences: 0, teams: 0, chi: 0 });
+    expect(overview.topNeighborhoods[0].delta).toMatchObject({ affected: 15, occurrences: 1, teams: 1, chi: 25 });
 
     expect(overview.municipalities.map((m) => [m.key, m.affected, m.occurrences, m.teams, m.impact])).toEqual([
       ['RIO DE JANEIRO', 60, 4, 4, 'high'],
       ['NITEROI', 0, 0, 0, 'normal'],
     ]);
-    expect(overview.municipalities[0].compare).toMatchObject({ affected: 60 });
+    expect(overview.municipalities[0].compare).toMatchObject({ affected: 80 });
+    expect(overview.municipalities[0].delta).toMatchObject({ affected: -20 });
 
     expect(overview.topOccurrences.map((o) => o.number)).toEqual(['1002', '1003', '1001', '1005']);
     expect(overview.topOccurrences[0].affected).toBe(25);
@@ -229,6 +231,15 @@ describe('regiões', () => {
     expect(niteroi.delta?.affected).toBe(-20);
     expect(niteroi.impact).toBe('normal');
     expect(result.totals).toEqual({ regions: 2, affected: 60, occurrences: 4, teams: 4, clients: 10_000, chi: 80.25 });
+  });
+
+  it('ignora coletas repetidas na comparação padrão com a coleta anterior', async () => {
+    const result = await analytics.getRegions('municipality', { snapshotId: 3 });
+    expect(result.snapshot.id).toBe(3);
+    expect(result.compareSnapshot?.id).toBe(1);
+    const rio = result.regions.find((r) => r.key === 'RIO DE JANEIRO')!;
+    expect(rio.delta).toMatchObject({ affected: -20, occurrences: 1 });
+    expect(rio.compare?.affected).toBe(80);
   });
 
   it('permite desligar a comparação e usar a primeira coleta como base', async () => {
@@ -547,7 +558,7 @@ describe('equipes: histórico, entradas, saídas, lugares e tempo médio', () =>
   it('lista todas as equipes com totais atuais e históricos', async () => {
     const result = await analytics.getTeamsOverview();
     expect(result.snapshot.id).toBe(3);
-    expect(result.compareSnapshot?.id).toBe(2);
+    expect(result.compareSnapshot?.id).toBe(1);
     expect(result.teams.map((t) => t.team)).toEqual(['T1', 'T2', 'T3', 'T5', 'T4']);
     expect(result.totals.teams).toBe(5);
     expect(result.totals.activeTeams).toBe(4);

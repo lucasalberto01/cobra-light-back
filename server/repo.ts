@@ -108,6 +108,35 @@ export async function getPreviousSnapshot(id: number): Promise<Snapshot | null> 
   return row ? mapSnapshot(row) : null;
 }
 
+/**
+ * Duas coletas seguidas podem ter exatamente os mesmos dados quando a Light ainda
+ * não publicou uma nova atualização (o coletor continua fotografando o mesmo estado).
+ * Nesse caso a coleta repetida não deve virar a base de comparação.
+ */
+export function snapshotsShareSourceData(a: Snapshot, b: Snapshot): boolean {
+  const hasTimestamp = Boolean(a.stateUpdatedAt || a.municipalitiesUpdatedAt || a.neighborhoodsUpdatedAt);
+  if (!hasTimestamp) return false;
+  return (
+    a.stateUpdatedAt === b.stateUpdatedAt &&
+    a.municipalitiesUpdatedAt === b.municipalitiesUpdatedAt &&
+    a.neighborhoodsUpdatedAt === b.neighborhoodsUpdatedAt &&
+    a.customersAffected === b.customersAffected &&
+    a.pctWithPower === b.pctWithPower &&
+    a.occurrencesCount === b.occurrencesCount &&
+    a.teamsCount === b.teamsCount &&
+    a.chi === b.chi
+  );
+}
+
+/** Última coleta anterior cuja fonte realmente mudou (ignora repetições idênticas). */
+export async function getPreviousComparableSnapshot(current: Snapshot): Promise<Snapshot | null> {
+  const rows = (await dbQuery<Row>('SELECT * FROM snapshots WHERE id < ? ORDER BY id DESC LIMIT 2000', [current.id])).map(mapSnapshot);
+  for (const snap of rows) {
+    if (!snapshotsShareSourceData(snap, current)) return snap;
+  }
+  return null;
+}
+
 export async function getSnapshotCount(): Promise<number> {
   const row = await dbGet<Row>('SELECT COUNT(*) AS n FROM snapshots');
   return Number(row?.n ?? 0);

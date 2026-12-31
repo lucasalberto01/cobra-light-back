@@ -10,6 +10,7 @@ import {
   getFirstSnapshot,
   getLatestSnapshot,
   getOccurrencesForSnapshot,
+  getPreviousComparableSnapshot,
   getPreviousSnapshot,
   getRegionRows,
   getSnapshot,
@@ -187,15 +188,17 @@ export async function getOverview(): Promise<OverviewResponse> {
   const latest = await getLatestSnapshot();
   if (!latest) throw new ApiError(404, 'Ainda não há coletas. Aguarde a primeira coleta ou execute npm run collect.');
   const previous = await getPreviousSnapshot(latest.id);
+  // Se a fonte ficou parada, compara com a última coleta em que houve mudança real.
+  const baseline = (await getPreviousComparableSnapshot(latest)) ?? previous;
   const thresholds = await getThresholds();
 
   let historyResponse = await getSeries({ range: '24h', toId: latest.id, maxPoints: 240 });
   if (historyResponse.points.length < 2) historyResponse = await getSeries({ range: 'all', toId: latest.id, maxPoints: 240 });
 
   const currentMun = await getRegionRows(latest.id, 'municipality');
-  const prevMun = previous ? await getRegionRows(previous.id, 'municipality') : null;
+  const prevMun = baseline ? await getRegionRows(baseline.id, 'municipality') : null;
   const currentNei = await getRegionRows(latest.id, 'neighborhood');
-  const prevNei = previous ? await getRegionRows(previous.id, 'neighborhood') : null;
+  const prevNei = baseline ? await getRegionRows(baseline.id, 'neighborhood') : null;
   const municipalities = withComparison(currentMun, prevMun, thresholds);
   const neighborhoods = withComparison(currentNei, prevNei, thresholds);
   const topNeighborhoods = [...neighborhoods]
@@ -235,7 +238,7 @@ export async function getOverview(): Promise<OverviewResponse> {
   return {
     snapshot: latest,
     previous,
-    baselineForDelta: previous,
+    baselineForDelta: baseline,
     history: historyResponse.points,
     municipalities,
     topNeighborhoods,
@@ -263,7 +266,7 @@ async function resolveCompare(current: Snapshot, options: RegionOptions): Promis
     return snap;
   }
   if (options.compareMode === 'first') return getFirstSnapshot();
-  return getPreviousSnapshot(current.id);
+  return (await getPreviousComparableSnapshot(current)) ?? getPreviousSnapshot(current.id);
 }
 
 export async function getRegions(level: 'municipality' | 'neighborhood', options: RegionOptions = {}): Promise<RegionsResponse> {
@@ -874,7 +877,7 @@ function cloneAggregates(source: Map<string, TeamAggregate>): Map<string, TeamAg
 export async function getTeamsOverview(): Promise<TeamsResponse> {
   const snapshot = await getLatestSnapshot();
   if (!snapshot) throw new ApiError(404, 'Ainda não há coletas.');
-  const compareSnapshot = await getPreviousSnapshot(snapshot.id);
+  const compareSnapshot = (await getPreviousComparableSnapshot(snapshot)) ?? (await getPreviousSnapshot(snapshot.id));
 
   const previous = teamsCache && teamsCache.snapshotId <= snapshot.id ? teamsCache : null;
   const incremental = Boolean(previous && previous.snapshotId < snapshot.id);
