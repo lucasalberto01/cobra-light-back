@@ -1,0 +1,192 @@
+import { db } from './db';
+import type { EventItem, Occurrence, RegionMetrics, RegionRow, Snapshot } from '../shared/types';
+import { DEFAULT_THRESHOLDS, impactFor } from '../shared/impact';
+
+type Row = Record<string, any>;
+
+export function mapSnapshot(row: Row): Snapshot {
+  return {
+    id: Number(row.id),
+    collectedAt: String(row.collected_at),
+    sourceUpdatedAt: row.source_updated_at ?? null,
+    stateUpdatedAt: row.state_updated_at ?? null,
+    municipalitiesUpdatedAt: row.municipalities_updated_at ?? null,
+    neighborhoodsUpdatedAt: row.neighborhoods_updated_at ?? null,
+    customersAffected: Number(row.customers_affected),
+    customersTotal: Number(row.customers_total),
+    pctWithPower: Number(row.pct_with_power),
+    occurrencesCount: Number(row.occurrences_count),
+    teamsCount: Number(row.teams_count),
+    chi: Number(row.chi),
+    durationHours: Number(row.duration_hours),
+    status: String(row.status),
+    durationMs: Number(row.duration_ms),
+  };
+}
+
+export function mapOccurrence(row: Row): Occurrence {
+  let teams: string[] = [];
+  try {
+    teams = JSON.parse(String(row.teams_json ?? '[]'));
+  } catch {
+    teams = [];
+  }
+  return {
+    number: String(row.number),
+    municipality: String(row.municipality),
+    municipalityKey: String(row.municipality_key),
+    neighborhood: String(row.neighborhood),
+    neighborhoodKey: String(row.neighborhood_key),
+    type: String(row.type),
+    situation: String(row.situation),
+    situationKey: String(row.situation_key ?? normalizeSituation(row.situation)),
+    affected: Number(row.affected),
+    reportedAt: row.reported_at ?? null,
+    durationHours: row.duration_hours === null || row.duration_hours === undefined ? null : Number(row.duration_hours),
+    chi: Number(row.chi),
+    teamsCount: Number(row.teams_count),
+    teams,
+    status: String(row.status),
+  };
+}
+
+function normalizeSituation(value: unknown): string {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .trim()
+    .replace(/\s+/g, '_');
+}
+
+export function mapRegionBase(row: Row, level: 'municipality' | 'neighborhood'): RegionRow {
+  const affected = Number(row.affected);
+  const clients = Number(row.clients);
+  const pctImpacted = row.pct_impacted === undefined || row.pct_impacted === null
+    ? (clients > 0 ? (affected / clients) * 100 : 0)
+    : Number(row.pct_impacted);
+  return {
+    level,
+    key: String(level === 'municipality' ? row.municipality_key : row.region_key),
+    name: level === 'municipality' ? String(row.municipality ?? '') : String(row.neighborhood ?? ''),
+    municipality: level === 'municipality' ? null : String(row.municipality),
+    municipalityKey: String(row.municipality_key),
+    geoKey: row.geo_key ? String(row.geo_key) : null,
+    matched: Boolean(row.matched ?? level === 'municipality'),
+    occurrences: Number(row.occurrences),
+    affected,
+    clients,
+    pctWithPower: Number(row.pct_with_power),
+    pctImpacted,
+    chi: Number(row.chi),
+    durationHours: Number(row.duration_hours),
+    teams: Number(row.teams),
+    status: String(row.status),
+    impact: impactFor(affected, DEFAULT_THRESHOLDS),
+    delta: null,
+    compare: null,
+  };
+}
+
+export function getSnapshot(id: number): Snapshot | null {
+  const row = db.prepare('SELECT * FROM snapshots WHERE id = ?').get(id) as Row | undefined;
+  return row ? mapSnapshot(row) : null;
+}
+
+export function getLatestSnapshot(): Snapshot | null {
+  const row = db.prepare('SELECT * FROM snapshots ORDER BY id DESC LIMIT 1').get() as Row | undefined;
+  return row ? mapSnapshot(row) : null;
+}
+
+export function getFirstSnapshot(): Snapshot | null {
+  const row = db.prepare('SELECT * FROM snapshots ORDER BY id ASC LIMIT 1').get() as Row | undefined;
+  return row ? mapSnapshot(row) : null;
+}
+
+export function getPreviousSnapshot(id: number): Snapshot | null {
+  const row = db.prepare('SELECT * FROM snapshots WHERE id < ? ORDER BY id DESC LIMIT 1').get(id) as Row | undefined;
+  return row ? mapSnapshot(row) : null;
+}
+
+export function getSnapshotCount(): number {
+  return Number((db.prepare('SELECT COUNT(*) AS n FROM snapshots').get() as Row).n);
+}
+
+export function listSnapshots(limit = 5000, sinceIso?: string | null): Snapshot[] {
+  const rows = sinceIso
+    ? (db.prepare('SELECT * FROM snapshots WHERE collected_at >= ? ORDER BY id DESC LIMIT ?').all(sinceIso, limit) as Row[])
+    : (db.prepare('SELECT * FROM snapshots ORDER BY id DESC LIMIT ?').all(limit) as Row[]);
+  return rows.map(mapSnapshot);
+}
+
+export function getOccurrencesForSnapshot(snapshotId: number, limit?: number): Occurrence[] {
+  const rows = limit
+    ? (db.prepare('SELECT * FROM occurrences WHERE snapshot_id = ? ORDER BY affected DESC, chi DESC LIMIT ?').all(snapshotId, limit) as Row[])
+    : (db.prepare('SELECT * FROM occurrences WHERE snapshot_id = ?').all(snapshotId) as Row[]);
+  return rows.map(mapOccurrence);
+}
+
+export function getRegionRows(snapshotId: number, level: 'municipality' | 'neighborhood'): RegionRow[] {
+  if (level === 'municipality') {
+    const rows = db.prepare('SELECT * FROM municipalities WHERE snapshot_id = ? ORDER BY affected DESC, occurrences DESC').all(snapshotId) as Row[];
+    return rows.map((row) => mapRegionBase(row, 'municipality'));
+  }
+  const rows = db.prepare('SELECT * FROM neighborhoods WHERE snapshot_id = ? ORDER BY affected DESC, occurrences DESC').all(snapshotId) as Row[];
+  return rows.map((row) => mapRegionBase(row, 'neighborhood'));
+}
+
+export function mapEvent(row: Row): EventItem {
+  let metadata: Record<string, unknown> | null = null;
+  try {
+    metadata = row.metadata ? JSON.parse(String(row.metadata)) : null;
+  } catch {
+    metadata = null;
+  }
+  return {
+    id: Number(row.id),
+    snapshotId: Number(row.snapshot_id),
+    createdAt: String(row.created_at),
+    type: String(row.type),
+    severity: String(row.severity) as EventItem['severity'],
+    scope: String(row.scope) as EventItem['scope'],
+    entityKey: row.entity_key ?? null,
+    entityName: row.entity_name ?? null,
+    occurrenceNumber: row.occurrence_number ?? null,
+    municipality: row.municipality ?? null,
+    neighborhood: row.neighborhood ?? null,
+    title: String(row.title),
+    description: String(row.description),
+    metric: row.metric ?? null,
+    previousValue: row.previous_value === null || row.previous_value === undefined ? null : Number(row.previous_value),
+    currentValue: row.current_value === null || row.current_value === undefined ? null : Number(row.current_value),
+    delta: row.delta === null || row.delta === undefined ? null : Number(row.delta),
+    metadata,
+  };
+}
+
+export function deltaRegion(current: RegionMetrics, previous: RegionMetrics | null | undefined): RegionRow['delta'] {
+  if (!previous) return null;
+  return {
+    affected: current.affected - previous.affected,
+    occurrences: current.occurrences - previous.occurrences,
+    teams: current.teams - previous.teams,
+    chi: current.chi - previous.chi,
+    durationHours: current.durationHours - previous.durationHours,
+    pctWithPower: current.pctWithPower - previous.pctWithPower,
+    pctImpacted: current.pctImpacted - previous.pctImpacted,
+  };
+}
+
+export function regionMetricsOf(row: RegionRow): RegionMetrics {
+  return {
+    occurrences: row.occurrences,
+    affected: row.affected,
+    clients: row.clients,
+    pctWithPower: row.pctWithPower,
+    pctImpacted: row.pctImpacted,
+    chi: row.chi,
+    durationHours: row.durationHours,
+    teams: row.teams,
+    status: row.status,
+  };
+}
