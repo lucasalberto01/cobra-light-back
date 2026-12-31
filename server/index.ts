@@ -17,6 +17,8 @@ import {
   getSeries,
   getSnapshotOptions,
   getSystemInfo,
+  getTeamDetail,
+  getTeamsOverview,
   getThresholds,
 } from './analytics';
 import { getGeoStats } from './collector';
@@ -192,6 +194,15 @@ app.get('/api/occurrences', asyncRoute(async (req, res) => {
 
 app.get('/api/occurrences/:number', asyncRoute(async (req, res) => {
   res.json(await getOccurrenceDetail(String(req.params.number), intParam(req.query.snapshot)));
+}));
+
+app.get('/api/teams', asyncRoute(async (req, res) => {
+  res.json(await cachedJson(`teams:${req.originalUrl}`, () => getTeamsOverview()));
+}));
+
+app.get('/api/teams/:team', asyncRoute(async (req, res) => {
+  const team = String(req.params.team ?? '');
+  res.json(await cachedJson(`team:${team.toUpperCase()}`, () => getTeamDetail(team)));
 }));
 
 app.get('/api/events', asyncRoute(async (req, res) => {

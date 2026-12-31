@@ -52,6 +52,12 @@ import type {
   SeriesResponse,
   Snapshot,
   SystemResponse,
+  TeamDetailResponse,
+  TeamMovement,
+  TeamOccurrenceHistory,
+  TeamPlace,
+  TeamsResponse,
+  TeamSummary,
 } from '../shared/types';
 
 type Row = Record<string, any>;
@@ -807,6 +813,338 @@ export async function getSnapshotOptions(limit = 300): Promise<Array<Pick<Snapsh
     pctWithPower: s.pctWithPower,
     durationMs: s.durationMs,
   }));
+}
+
+// ---------------------------------------------------------------------------
+// Equipes: histórico de atuação por snapshots
+// ---------------------------------------------------------------------------
+
+function parseTeamsJson(value: unknown): string[] {
+  try {
+    const parsed = JSON.parse(String(value ?? '[]'));
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+interface CurrentTeamStats {
+  occurrences: number;
+  affected: number;
+  regions: Set<string>;
+}
+
+interface TeamAggregate {
+  numbers: Set<string>;
+  places: Set<string>;
+  municipalities: Set<string>;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  durations: Map<string, number | null>;
+}
+
+export async function getTeamsOverview(): Promise<TeamsResponse> {
+  const snapshot = await getLatestSnapshot();
+  if (!snapshot) throw new ApiError(404, 'Ainda não há coletas.');
+  const compareSnapshot = await getPreviousSnapshot(snapshot.id);
+
+  // Uma única leitura sequencial e agregação em memória: no addon de produção o
+  // window function/JSON agregado no banco passava de 9 s; assim fica ~1,5 s.
+  const snapshots = await listSnapshots(5000);
+  const snapshotTime = new Map(snapshots.map((s) => [s.id, s.collectedAt]));
+  const rows = await dbQuery<Row>(`
+    SELECT snapshot_id, number, neighborhood_key, municipality_key, affected, duration_hours, chi, teams_json
+    FROM occurrences WHERE teams_count > 0 ORDER BY snapshot_id ASC
+  `);
+
+  const aggregates = new Map<string, TeamAggregate>();
+  const currentByTeam = new Map<string, CurrentTeamStats>();
+  let durationSum = 0;
+  let durationCount = 0;
+  let occurrencesWithTeams = 0;
+
+  for (const row of rows) {
+    const snapshotId = Number(row.snapshot_id);
+    const isCurrent = snapshotId === snapshot.id;
+    const at = snapshotTime.get(snapshotId) ?? String(snapshot.collectedAt);
+    const number = String(row.number);
+    const neighborhoodKey = String(row.neighborhood_key);
+    const municipalityKey = String(row.municipality_key);
+    const affected = Number(row.affected);
+    const duration = row.duration_hours === null || row.duration_hours === undefined ? null : Number(row.duration_hours);
+    const teams = parseTeamsJson(row.teams_json);
+    if (isCurrent) {
+      occurrencesWithTeams += 1;
+      if (duration !== null) {
+        durationSum += duration;
+        durationCount += 1;
+      }
+    }
+
+    for (const team of teams) {
+      let agg = aggregates.get(team);
+      if (!agg) {
+        agg = {
+          numbers: new Set<string>(),
+          places: new Set<string>(),
+          municipalities: new Set<string>(),
+          firstSeenAt: at,
+          lastSeenAt: at,
+          durations: new Map<string, number | null>(),
+        };
+        aggregates.set(team, agg);
+      }
+      agg.numbers.add(number);
+      agg.places.add(neighborhoodKey);
+      agg.municipalities.add(municipalityKey);
+      if (at < agg.firstSeenAt) agg.firstSeenAt = at;
+      if (at > agg.lastSeenAt) agg.lastSeenAt = at;
+      // As linhas vêm em ordem crescente de coleta: o último valor é o mais recente da ocorrência.
+      agg.durations.set(number, duration);
+
+      if (isCurrent) {
+        const current = currentByTeam.get(team) ?? { occurrences: 0, affected: 0, regions: new Set<string>() };
+        current.occurrences += 1;
+        current.affected += affected;
+        current.regions.add(neighborhoodKey);
+        currentByTeam.set(team, current);
+      }
+    }
+  }
+
+  const list: TeamSummary[] = [...aggregates.entries()].map(([team, agg]) => {
+    const current = currentByTeam.get(team);
+    const durations = [...agg.durations.values()].filter((v): v is number => v !== null);
+    return {
+      team,
+      active: Boolean(current?.occurrences),
+      currentOccurrences: current?.occurrences ?? 0,
+      currentAffected: current?.affected ?? 0,
+      currentRegions: current?.regions.size ?? 0,
+      totalOccurrences: agg.numbers.size,
+      placesCount: agg.places.size,
+      municipalitiesCount: agg.municipalities.size,
+      avgDurationHours: durations.length ? durations.reduce((sum, value) => sum + value, 0) / durations.length : null,
+      firstSeenAt: agg.firstSeenAt,
+      lastSeenAt: agg.lastSeenAt,
+    };
+  });
+
+  list.sort(
+    (a, b) =>
+      Number(b.active) - Number(a.active) ||
+      b.currentOccurrences - a.currentOccurrences ||
+      b.totalOccurrences - a.totalOccurrences ||
+      a.team.localeCompare(b.team),
+  );
+
+  return {
+    snapshot,
+    compareSnapshot,
+    teams: list,
+    totals: {
+      teams: list.length,
+      activeTeams: list.filter((t) => t.active).length,
+      currentAssignments: list.reduce((sum, t) => sum + t.currentOccurrences, 0),
+      occurrencesWithTeams,
+      avgDurationHours: durationCount ? durationSum / durationCount : null,
+    },
+  };
+}
+
+export async function getTeamDetail(teamParam: string): Promise<TeamDetailResponse> {
+  const team = String(teamParam ?? '').trim();
+  if (!team || !/^[A-Za-z0-9_-]{1,40}$/.test(team)) throw new ApiError(400, 'Código de equipe inválido.');
+  const snapshot = await getLatestSnapshot();
+  if (!snapshot) throw new ApiError(404, 'Ainda não há coletas.');
+
+  const snapshots = (await listSnapshots(5000)).reverse();
+  const snapshotIndex = new Map(snapshots.map((s, index) => [s.id, index]));
+  const like = `%\"${escapeLike(team)}\"%`;
+  const rows = await dbQuery<Row>(`
+    SELECT o.*, s.collected_at AS seen_at
+    FROM occurrences o JOIN snapshots s ON s.id = o.snapshot_id
+    WHERE o.teams_count > 0 AND o.teams_json LIKE ? ESCAPE '\\'
+    ORDER BY o.snapshot_id ASC, o.number ASC
+  `, [like]);
+  if (!rows.length) throw new ApiError(404, 'Equipe não encontrada no histórico.');
+
+  const grouped = new Map<string, Row[]>();
+  for (const row of rows) {
+    const number = String(row.number);
+    const list = grouped.get(number);
+    if (list) list.push(row);
+    else grouped.set(number, [row]);
+  }
+
+  const movements: TeamMovement[] = [];
+  const occurrences: TeamOccurrenceHistory[] = [];
+  const current: Occurrence[] = [];
+
+  for (const [number, list] of grouped) {
+    let entries = 0;
+    let previousIndex = -2;
+    for (let i = 0; i < list.length; i += 1) {
+      const row = list[i];
+      const index = snapshotIndex.get(Number(row.snapshot_id)) ?? -1;
+      if (i === 0 || index !== previousIndex + 1) {
+        entries += 1;
+        movements.push({
+          type: 'entered',
+          at: String(row.seen_at),
+          snapshotId: Number(row.snapshot_id),
+          occurrenceNumber: number,
+          municipality: String(row.municipality),
+          neighborhood: String(row.neighborhood),
+          affected: Number(row.affected),
+          situation: String(row.situation),
+        });
+      }
+      previousIndex = index;
+    }
+
+    const first = list[0];
+    const last = list[list.length - 1];
+    const lastIndex = snapshotIndex.get(Number(last.snapshot_id)) ?? -1;
+    const nextSnapshot = lastIndex >= 0 ? snapshots[lastIndex + 1] : undefined;
+    const active = Number(last.snapshot_id) === snapshot.id;
+    if (!active && nextSnapshot) {
+      movements.push({
+        type: 'left',
+        at: nextSnapshot.collectedAt,
+        snapshotId: nextSnapshot.id,
+        occurrenceNumber: number,
+        municipality: String(last.municipality),
+        neighborhood: String(last.neighborhood),
+        affected: Number(last.affected),
+        situation: String(last.situation),
+      });
+    }
+    if (active) current.push(mapOccurrence(last));
+
+    occurrences.push({
+      number,
+      municipality: String(last.municipality),
+      municipalityKey: String(last.municipality_key),
+      neighborhood: String(last.neighborhood),
+      neighborhoodKey: String(last.neighborhood_key),
+      type: String(last.type),
+      situation: String(last.situation),
+      situationKey: situationKey(last.situation),
+      affected: Number(last.affected),
+      durationHours: last.duration_hours === null || last.duration_hours === undefined ? null : Number(last.duration_hours),
+      chi: Number(last.chi),
+      teams: parseTeamsJson(last.teams_json),
+      firstSeenAt: String(first.seen_at),
+      lastSeenAt: String(last.seen_at),
+      appearances: list.length,
+      active,
+      enteredAt: String(first.seen_at),
+      leftAt: active ? null : (nextSnapshot?.collectedAt ?? null),
+      visits: entries,
+    });
+  }
+
+  current.sort((a, b) => b.affected - a.affected || a.number.localeCompare(b.number));
+  occurrences.sort(
+    (a, b) =>
+      Number(b.active) - Number(a.active) ||
+      b.lastSeenAt.localeCompare(a.lastSeenAt) ||
+      b.affected - a.affected ||
+      a.number.localeCompare(b.number),
+  );
+  movements.sort((a, b) => b.at.localeCompare(a.at) || b.occurrenceNumber.localeCompare(a.occurrenceNumber) || a.type.localeCompare(b.type));
+  const entries = movements.filter((m) => m.type === 'entered').length;
+  const exits = movements.length - entries;
+
+  interface PlaceAcc {
+    regionKey: string;
+    municipalityKey: string;
+    municipality: string;
+    neighborhood: string;
+    occurrences: number;
+    currentOccurrences: number;
+    affectedSum: number;
+    chiSum: number;
+    chiCount: number;
+    durationSum: number;
+    durationCount: number;
+    firstSeenAt: string;
+    lastSeenAt: string;
+  }
+  const placeMap = new Map<string, PlaceAcc>();
+  for (const occ of occurrences) {
+    let place = placeMap.get(occ.neighborhoodKey);
+    if (!place) {
+      place = {
+        regionKey: occ.neighborhoodKey,
+        municipalityKey: occ.municipalityKey,
+        municipality: occ.municipality,
+        neighborhood: occ.neighborhood,
+        occurrences: 0,
+        currentOccurrences: 0,
+        affectedSum: 0,
+        chiSum: 0,
+        chiCount: 0,
+        durationSum: 0,
+        durationCount: 0,
+        firstSeenAt: occ.firstSeenAt,
+        lastSeenAt: occ.lastSeenAt,
+      };
+      placeMap.set(occ.neighborhoodKey, place);
+    }
+    place.occurrences += 1;
+    if (occ.active) place.currentOccurrences += 1;
+    place.affectedSum += occ.affected;
+    place.chiSum += occ.chi;
+    place.chiCount += 1;
+    if (occ.durationHours !== null) {
+      place.durationSum += occ.durationHours;
+      place.durationCount += 1;
+    }
+    if (occ.firstSeenAt < place.firstSeenAt) place.firstSeenAt = occ.firstSeenAt;
+    if (occ.lastSeenAt > place.lastSeenAt) place.lastSeenAt = occ.lastSeenAt;
+  }
+  const places: TeamPlace[] = [...placeMap.values()]
+    .map((place) => ({
+      regionKey: place.regionKey,
+      municipalityKey: place.municipalityKey,
+      municipality: place.municipality,
+      neighborhood: place.neighborhood,
+      occurrences: place.occurrences,
+      currentOccurrences: place.currentOccurrences,
+      affectedSum: place.affectedSum,
+      avgChi: place.chiCount ? place.chiSum / place.chiCount : 0,
+      avgDurationHours: place.durationCount ? place.durationSum / place.durationCount : null,
+      firstSeenAt: place.firstSeenAt,
+      lastSeenAt: place.lastSeenAt,
+    }))
+    .sort((a, b) => b.occurrences - a.occurrences || b.currentOccurrences - a.currentOccurrences || b.lastSeenAt.localeCompare(a.lastSeenAt) || a.neighborhood.localeCompare(b.neighborhood));
+
+  const durations = occurrences.map((o) => o.durationHours).filter((v): v is number => v !== null);
+  const summary: TeamSummary = {
+    team,
+    active: current.length > 0,
+    currentOccurrences: current.length,
+    currentAffected: current.reduce((sum, occ) => sum + occ.affected, 0),
+    currentRegions: new Set(current.map((occ) => occ.neighborhoodKey)).size,
+    totalOccurrences: occurrences.length,
+    placesCount: places.length,
+    municipalitiesCount: new Set(occurrences.map((occ) => occ.municipalityKey)).size,
+    avgDurationHours: durations.length ? durations.reduce((sum, value) => sum + value, 0) / durations.length : null,
+    firstSeenAt: occurrences.reduce((min, occ) => (occ.firstSeenAt < min ? occ.firstSeenAt : min), occurrences[0].firstSeenAt),
+    lastSeenAt: occurrences.reduce((max, occ) => (occ.lastSeenAt > max ? occ.lastSeenAt : max), occurrences[0].lastSeenAt),
+  };
+
+  return {
+    team: summary,
+    snapshot,
+    current,
+    occurrences,
+    movements,
+    movementCounts: { entries, exits },
+    places,
+  };
 }
 
 export { prettyName };

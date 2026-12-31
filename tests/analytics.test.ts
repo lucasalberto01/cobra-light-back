@@ -543,5 +543,104 @@ describe('sistema e opções de coleta', () => {
   });
 });
 
+describe('equipes: histórico, entradas, saídas, lugares e tempo médio', () => {
+  it('lista todas as equipes com totais atuais e históricos', async () => {
+    const result = await analytics.getTeamsOverview();
+    expect(result.snapshot.id).toBe(3);
+    expect(result.compareSnapshot?.id).toBe(2);
+    expect(result.teams.map((t) => t.team)).toEqual(['T1', 'T2', 'T3', 'T5', 'T4']);
+    expect(result.totals.teams).toBe(5);
+    expect(result.totals.activeTeams).toBe(4);
+    expect(result.totals.currentAssignments).toBe(4);
+    expect(result.totals.occurrencesWithTeams).toBe(3);
+    expect(result.totals.avgDurationHours).toBeCloseTo(5.2 / 3, 5);
+
+    const t2 = result.teams.find((t) => t.team === 'T2')!;
+    expect(t2).toMatchObject({
+      active: true,
+      currentOccurrences: 1,
+      currentAffected: 25,
+      currentRegions: 1,
+      totalOccurrences: 1,
+      placesCount: 1,
+      municipalitiesCount: 1,
+      avgDurationHours: 1.2,
+      firstSeenAt: T1,
+      lastSeenAt: T3,
+    });
+    const t4 = result.teams.find((t) => t.team === 'T4')!;
+    expect(t4).toMatchObject({ active: false, currentOccurrences: 0, currentAffected: 0, currentRegions: 0, totalOccurrences: 1, avgDurationHours: 0.5, firstSeenAt: T1, lastSeenAt: T1 });
+    expect(result.teams.find((t) => t.team === 'T5')).toMatchObject({ active: true, currentOccurrences: 1, totalOccurrences: 1, firstSeenAt: T2, lastSeenAt: T3, avgDurationHours: 1.2 });
+  });
+
+  it('mostra histórico da equipe, lugares e movimentos de entrada e saída', async () => {
+    const t2 = await analytics.getTeamDetail('T2');
+    expect(t2.team).toMatchObject({ team: 'T2', active: true, currentOccurrences: 1, totalOccurrences: 1, avgDurationHours: 1.2 });
+    expect(t2.current.map((o) => o.number)).toEqual(['1002']);
+    expect(t2.occurrences).toHaveLength(1);
+    expect(t2.occurrences[0]).toMatchObject({
+      number: '1002',
+      municipality: 'RIO DE JANEIRO',
+      neighborhood: 'GAVEA',
+      neighborhoodKey: 'RIO DE JANEIRO|GAVEA',
+      affected: 25,
+      durationHours: 1.2,
+      chi: 30,
+      teams: ['T2', 'T5'],
+      firstSeenAt: T1,
+      lastSeenAt: T3,
+      appearances: 3,
+      active: true,
+      enteredAt: T1,
+      leftAt: null,
+      visits: 1,
+    });
+    expect(t2.movementCounts).toEqual({ entries: 1, exits: 0 });
+    expect(t2.movements.map((m) => [m.type, m.at, m.occurrenceNumber])).toEqual([['entered', T1, '1002']]);
+    expect(t2.places).toHaveLength(1);
+    expect(t2.places[0]).toMatchObject({
+      regionKey: 'RIO DE JANEIRO|GAVEA',
+      municipality: 'RIO DE JANEIRO',
+      neighborhood: 'GAVEA',
+      occurrences: 1,
+      currentOccurrences: 1,
+      affectedSum: 25,
+      avgChi: 30,
+      avgDurationHours: 1.2,
+      firstSeenAt: T1,
+      lastSeenAt: T3,
+    });
+  });
+
+  it('registra a saída da equipe quando ela deixa a ocorrência ou a ocorrência sai da lista', async () => {
+    const t4 = await analytics.getTeamDetail('T4');
+    expect(t4.team).toMatchObject({ team: 'T4', active: false, currentOccurrences: 0, totalOccurrences: 1, firstSeenAt: T1, lastSeenAt: T1 });
+    expect(t4.current).toEqual([]);
+    expect(t4.occurrences[0]).toMatchObject({ number: '1004', active: false, enteredAt: T1, leftAt: T2, visits: 1, appearances: 1 });
+    expect(t4.movementCounts).toEqual({ entries: 1, exits: 1 });
+    expect(t4.movements.map((m) => [m.type, m.at, m.occurrenceNumber, m.snapshotId])).toEqual([
+      ['left', T2, '1004', 2],
+      ['entered', T1, '1004', 1],
+    ]);
+    expect(t4.places[0]).toMatchObject({ regionKey: 'NITEROI|CENTRO', neighborhood: 'CENTRO', municipality: 'NITERÓI', occurrences: 1, currentOccurrences: 0, affectedSum: 20, avgDurationHours: 0.5 });
+  });
+
+  it('equipe que entra depois do início aparece como entrada e ainda ativa', async () => {
+    const t1 = await analytics.getTeamDetail('T1');
+    expect(t1.occurrences[0]).toMatchObject({ number: '1001', firstSeenAt: T2, lastSeenAt: T3, enteredAt: T2, leftAt: null, active: true, visits: 1 });
+    expect(t1.movementCounts).toEqual({ entries: 1, exits: 0 });
+
+    const t5 = await analytics.getTeamDetail('T5');
+    expect(t5.current.map((o) => o.number)).toEqual(['1002']);
+    expect(t5.movements.map((m) => [m.type, m.at, m.snapshotId])).toEqual([['entered', T2, 2]]);
+  });
+
+  it('valida o código e retorna 404 para equipe inexistente', async () => {
+    await expectApiError(async () => analytics.getTeamDetail('T2%'), 400, 'Código de equipe inválido');
+    await expectApiError(async () => analytics.getTeamDetail(''), 400, 'Código de equipe inválido');
+    await expectApiError(async () => analytics.getTeamDetail('ZZZ999'), 404, 'Equipe não encontrada');
+  });
+});
+
 // Garante que o tipo importado seja usado também em tempo de compilação.
 export type _Event = EventItem;
