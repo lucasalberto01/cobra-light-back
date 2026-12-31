@@ -166,7 +166,7 @@ As equipes são extraídas de `occurrences.teams_json` (códigos como `V42161`).
 
 ### Coletas repetidas sem mudança na fonte
 
-O coletor continua registrando uma coleta por ciclo mesmo quando a Light mantém os mesmos horários de atualização das fontes e os mesmos totais. Para não mostrar `vs. coleta anterior = 0` indefinidamente, a comparação padrão de `/api/overview` (`baselineForDelta`), `/api/regions`, `/api/region-detail` e `/api/teams` ignora essas repetições e usa a última coleta anterior em que a fonte realmente mudou; o campo `previous` continua sendo o snapshot imediatamente anterior. O `/api/diff` continua comparando exatamente as duas coletas escolhidas (e mostra diff vazio se forem idênticas).
+O coletor continua registrando uma coleta por ciclo mesmo quando a Light não publica uma mudança de estado (às vezes só o horário de atualização dos bairros muda). Para não mostrar `vs. coleta anterior = 0` indefinidamente, a comparação padrão de `/api/overview` (`baselineForDelta`), `/api/regions`, `/api/region-detail` e `/api/teams` ignora coletas com os mesmos indicadores principais (clientes sem energia, %, ocorrências, equipes, CHI e duração) e usa a última coleta anterior em que houve mudança; o campo `previous` continua sendo o snapshot imediatamente anterior. O `/api/diff` continua comparando exatamente as duas coletas escolhidas (e mostra diff vazio se forem idênticas).
 
 ### Comparador (`/api/diff`)
 

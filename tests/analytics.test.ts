@@ -31,7 +31,7 @@ async function seed() {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
   await dbRun(insSnapshot, [1, T1, SRC1, SRC1, SRC1, SRC1, 100, 10_000, 99.0, 4, 5, 100.5, 24, 'Normal', 250]);
   await dbRun(insSnapshot, [2, T2, '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', 60, 10_000, 99.4, 4, 4, 80.25, 20, 'Normal', 300]);
-  // A coleta 3 repete a fonte da coleta 2 (mesmos horários de atualização e mesmos totais).
+  // A coleta 3 repete os indicadores principais da coleta 2 (fonte sem mudança de estado).
   await dbRun(insSnapshot, [3, T3, '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', 60, 10_000, 99.4, 4, 4, 80.25, 20, 'Normal', 180]);
 
   const insMun = `INSERT INTO municipalities (

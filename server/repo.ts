@@ -109,22 +109,19 @@ export async function getPreviousSnapshot(id: number): Promise<Snapshot | null> 
 }
 
 /**
- * Duas coletas seguidas podem ter exatamente os mesmos dados quando a Light ainda
- * não publicou uma nova atualização (o coletor continua fotografando o mesmo estado).
- * Nesse caso a coleta repetida não deve virar a base de comparação.
+ * Duas coletas seguidas podem ter os mesmos indicadores principais quando a fonte
+ * ainda não publicou uma mudança de estado (o coletor continua fotografando o mesmo
+ * panorama, às vezes só com o horário de bairros mais novo). Essas repetições não
+ * devem virar a base de comparação dos KPIs.
  */
 export function snapshotsShareSourceData(a: Snapshot, b: Snapshot): boolean {
-  const hasTimestamp = Boolean(a.stateUpdatedAt || a.municipalitiesUpdatedAt || a.neighborhoodsUpdatedAt);
-  if (!hasTimestamp) return false;
   return (
-    a.stateUpdatedAt === b.stateUpdatedAt &&
-    a.municipalitiesUpdatedAt === b.municipalitiesUpdatedAt &&
-    a.neighborhoodsUpdatedAt === b.neighborhoodsUpdatedAt &&
     a.customersAffected === b.customersAffected &&
     a.pctWithPower === b.pctWithPower &&
     a.occurrencesCount === b.occurrencesCount &&
     a.teamsCount === b.teamsCount &&
-    a.chi === b.chi
+    a.chi === b.chi &&
+    a.durationHours === b.durationHours
   );
 }
 
