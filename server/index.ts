@@ -17,7 +17,9 @@ import {
   getSeries,
   getSnapshotsPage,
   getSystemInfo,
+  getTeamActivity,
   getTeamDetail,
+  getTeamsActivity,
   getTeamsOverview,
   getThresholds,
 } from './analytics';
@@ -209,9 +211,27 @@ app.get('/api/teams', asyncRoute(async (req, res) => {
   );
 }));
 
+// Série geral das equipes ativas por coleta. Precisa vir antes de /api/teams/:team.
+app.get('/api/teams/activity', asyncRoute(async (req, res) => {
+  const result = await cachedJson(`teams-activity:${req.originalUrl}`, () =>
+    getTeamsActivity({
+      range: strParam(req.query.range) ?? '24h',
+      municipality: strParam(req.query.municipality),
+      neighborhood: strParam(req.query.neighborhood),
+    }),
+  );
+  res.json(result);
+}));
+
 app.get('/api/teams/:team', asyncRoute(async (req, res) => {
   const team = String(req.params.team ?? '');
   res.json(await cachedJson(`team:${team.toUpperCase()}`, () => getTeamDetail(team)));
+}));
+
+app.get('/api/teams/:team/activity', asyncRoute(async (req, res) => {
+  const team = String(req.params.team ?? '');
+  const range = strParam(req.query.range) ?? '24h';
+  res.json(await cachedJson(`team-activity:${team.toUpperCase()}:${range}`, () => getTeamActivity(team, range)));
 }));
 
 app.get('/api/events', asyncRoute(async (req, res) => {

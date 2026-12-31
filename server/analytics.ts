@@ -58,7 +58,11 @@ import type {
   SnapshotOption,
   SnapshotsResponse,
   SystemResponse,
+  TeamActivityPoint,
+  TeamActivityResponse,
   TeamDetailResponse,
+  TeamsActivityPoint,
+  TeamsActivityResponse,
   TeamMovement,
   TeamOccurrenceHistory,
   TeamPlace,
@@ -1116,6 +1120,151 @@ export async function getTeamsOverview(options: TeamsOverviewOptions = {}): Prom
   };
 }
 
+/** Coletas dentro de um período (1h, 6h, 12h, 24h, 7d, 30d ou all) e metadados do histórico. */
+async function getActivityWindow(range: string): Promise<{ latest: Snapshot | null; snapshots: Snapshot[]; totalSnapshots: number; historyStartsAt: string | null }> {
+  const [latest, first] = await Promise.all([getLatestSnapshot(), getFirstSnapshot()]);
+  if (!latest) return { latest: null, snapshots: [], totalSnapshots: 0, historyStartsAt: null };
+  const totalRow = await dbGet<Row>('SELECT COUNT(*) AS total FROM snapshots WHERE id <= ?', [latest.id]);
+  const totalSnapshots = Number(totalRow?.total ?? 0);
+  let snapshots: Snapshot[];
+  if (range === 'all') {
+    snapshots = (await dbQuery<Row>('SELECT * FROM snapshots WHERE id <= ? ORDER BY id ASC', [latest.id])).map(mapSnapshot);
+  } else {
+    const span = RANGE_MS[range];
+    if (!span) throw new ApiError(400, 'Período inválido');
+    const startIso = new Date(Date.parse(latest.collectedAt) - span).toISOString();
+    snapshots = (
+      await dbQuery<Row>('SELECT * FROM snapshots WHERE collected_at >= ? AND collected_at <= ? AND id <= ? ORDER BY id ASC', [startIso, latest.collectedAt, latest.id])
+    ).map(mapSnapshot);
+  }
+  return { latest, snapshots, totalSnapshots, historyStartsAt: first?.collectedAt ?? null };
+}
+
+export interface TeamsActivityOptions {
+  range?: string;
+  municipality?: string | null;
+  neighborhood?: string | null;
+}
+
+/**
+ * Série geral: para cada coleta do período, quantas equipes distintas apareciam em
+ * pelo menos uma ocorrência ativa (e quantos vínculos equipe × ocorrência existiam).
+ * Respeita o mesmo recorte de município/bairro usado na lista de equipes.
+ */
+export async function getTeamsActivity(options: TeamsActivityOptions = {}): Promise<TeamsActivityResponse> {
+  const range = options.range ?? '24h';
+  const window = await getActivityWindow(range);
+  const empty: TeamsActivityResponse = {
+    range,
+    points: [],
+    snapshotsInRange: window.snapshots.length,
+    totalSnapshots: window.totalSnapshots,
+    historyStartsAt: window.historyStartsAt,
+    firstAt: null,
+    lastAt: null,
+  };
+  if (!window.snapshots.length) return empty;
+
+  const first = window.snapshots[0];
+  const last = window.snapshots[window.snapshots.length - 1];
+  const filterMunicipality = options.municipality?.trim() || null;
+  const filterNeighborhood = options.neighborhood?.trim() || null;
+  let where = 'teams_count > 0 AND snapshot_id >= ? AND snapshot_id <= ?';
+  const params: Array<string | number> = [first.id, last.id];
+  if (filterMunicipality) {
+    where += ' AND municipality_key = ?';
+    params.push(filterMunicipality);
+  }
+  if (filterNeighborhood) {
+    where += ' AND neighborhood_key = ?';
+    params.push(filterNeighborhood);
+  }
+  const rows = await dbQuery<Row>(`SELECT snapshot_id, teams_json FROM occurrences WHERE ${where} ORDER BY snapshot_id ASC`, params);
+  const bySnapshot = new Map<number, { teams: Set<string>; assignments: number }>();
+  for (const row of rows) {
+    const snapshotId = Number(row.snapshot_id);
+    const teams = [...new Set(parseTeamsJson(row.teams_json))];
+    if (!teams.length) continue;
+    let acc = bySnapshot.get(snapshotId);
+    if (!acc) {
+      acc = { teams: new Set<string>(), assignments: 0 };
+      bySnapshot.set(snapshotId, acc);
+    }
+    acc.assignments += teams.length;
+    for (const team of teams) acc.teams.add(team);
+  }
+  const points: TeamsActivityPoint[] = window.snapshots.map((snap) => {
+    const acc = bySnapshot.get(snap.id);
+    return {
+      snapshotId: snap.id,
+      t: snap.collectedAt,
+      activeTeams: acc?.teams.size ?? 0,
+      assignments: acc?.assignments ?? 0,
+    };
+  });
+  return { ...empty, points, firstAt: first.collectedAt, lastAt: last.collectedAt };
+}
+
+/**
+ * Série de uma equipe: em quantas ocorrências distintas ela aparecia em cada coleta
+ * do período. Coletas em que a equipe não aparecia em nenhuma ocorrência valem zero.
+ */
+export async function getTeamActivity(teamParam: string, range = '24h'): Promise<TeamActivityResponse> {
+  const team = String(teamParam ?? '').trim();
+  if (!team || !/^[A-Za-z0-9_-]{1,40}$/.test(team)) throw new ApiError(400, 'Código de equipe inválido.');
+  const window = await getActivityWindow(range);
+  if (!window.latest) throw new ApiError(404, 'Ainda não há coletas.');
+  const empty: TeamActivityResponse = {
+    team,
+    range,
+    points: [],
+    snapshotsInRange: window.snapshots.length,
+    totalSnapshots: window.totalSnapshots,
+    historyStartsAt: window.historyStartsAt,
+    firstAt: null,
+    lastAt: null,
+  };
+  if (!window.snapshots.length) return empty;
+
+  const like = `%\"${escapeLike(team)}\"%`;
+  const exists = await dbGet<Row>(`SELECT 1 AS ok FROM occurrences WHERE teams_count > 0 AND teams_json LIKE ? ESCAPE '\\' LIMIT 1`, [like]);
+  if (!exists) throw new ApiError(404, 'Equipe não encontrada no histórico.');
+
+  const first = window.snapshots[0];
+  const last = window.snapshots[window.snapshots.length - 1];
+  const rows = await dbQuery<Row>(
+    `SELECT o.snapshot_id, o.number, o.affected, o.teams_json
+     FROM occurrences o
+     WHERE o.teams_count > 0 AND o.teams_json LIKE ? ESCAPE '\\' AND o.snapshot_id >= ? AND o.snapshot_id <= ?
+     ORDER BY o.snapshot_id ASC, o.number ASC`,
+    [like, first.id, last.id],
+  );
+  const bySnapshot = new Map<number, { numbers: Set<string>; affected: number }>();
+  for (const row of rows) {
+    if (!parseTeamsJson(row.teams_json).includes(team)) continue;
+    const snapshotId = Number(row.snapshot_id);
+    let acc = bySnapshot.get(snapshotId);
+    if (!acc) {
+      acc = { numbers: new Set<string>(), affected: 0 };
+      bySnapshot.set(snapshotId, acc);
+    }
+    const number = String(row.number);
+    if (acc.numbers.has(number)) continue;
+    acc.numbers.add(number);
+    acc.affected += Number(row.affected);
+  }
+  const points: TeamActivityPoint[] = window.snapshots.map((snap) => {
+    const acc = bySnapshot.get(snap.id);
+    return {
+      snapshotId: snap.id,
+      t: snap.collectedAt,
+      occurrences: acc?.numbers.size ?? 0,
+      affected: acc?.affected ?? 0,
+    };
+  });
+  return { ...empty, points, firstAt: first.collectedAt, lastAt: last.collectedAt };
+}
+
 export async function getTeamDetail(teamParam: string): Promise<TeamDetailResponse> {
   const team = String(teamParam ?? '').trim();
   if (!team || !/^[A-Za-z0-9_-]{1,40}$/.test(team)) throw new ApiError(400, 'Código de equipe inválido.');
@@ -1151,7 +1300,34 @@ export async function getTeamDetail(teamParam: string): Promise<TeamDetailRespon
     for (let i = 0; i < list.length; i += 1) {
       const row = list[i];
       const index = snapshotIndex.get(Number(row.snapshot_id)) ?? -1;
-      if (i === 0 || index !== previousIndex + 1) {
+      if (i === 0) {
+        entries += 1;
+        movements.push({
+          type: 'entered',
+          at: String(row.seen_at),
+          snapshotId: Number(row.snapshot_id),
+          occurrenceNumber: number,
+          municipality: String(row.municipality),
+          neighborhood: String(row.neighborhood),
+          affected: Number(row.affected),
+          situation: String(row.situation),
+        });
+      } else if (index !== previousIndex + 1) {
+        // Saída intermediária: a equipe estava na coleta anterior, não aparece na seguinte e volta depois.
+        const previousRow = list[i - 1];
+        const afterPrevious = previousIndex >= 0 ? snapshots[previousIndex + 1] : undefined;
+        if (afterPrevious) {
+          movements.push({
+            type: 'left',
+            at: afterPrevious.collectedAt,
+            snapshotId: afterPrevious.id,
+            occurrenceNumber: number,
+            municipality: String(previousRow.municipality),
+            neighborhood: String(previousRow.neighborhood),
+            affected: Number(previousRow.affected),
+            situation: String(previousRow.situation),
+          });
+        }
         entries += 1;
         movements.push({
           type: 'entered',

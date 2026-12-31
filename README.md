@@ -6,7 +6,7 @@ Este repositório é **somente backend**. O dashboard fica no repositório separ
 
 - **Stack:** Node.js 22.5+ (recomendado 24), TypeScript, Express 5, PostgreSQL (produção) / SQLite (fallback local), Redis (cache opcional), SSE.
 - **Fontes:** APIs públicas do [Mapa de Ocorrências da Light](https://mapa-ocorrencias.light.com.br/) (REN 1137) + GeoJSON oficial de bairros.
-- **Testes:** Vitest - 6 arquivos, 54 testes.
+- **Testes:** Vitest - 7 arquivos, 58 testes.
 - **Acesso:** leitura pública; coletas manuais e alterações de configuração exigem `ADMIN_TOKEN` (veja [Configurações](#configurações)).
 
 ---
@@ -85,7 +85,9 @@ Todas as rotas retornam JSON, exceto `/api/stream` (`text/event-stream`) e `/api
 | GET | `/api/occurrences?snapshot=&q=&municipality=&neighborhood=&situation=&type=&team=any\|with\|without&minAffected=&sort=&order=&page=&pageSize=` | Ocorrências com facetas e resumo do filtro (`pageSize` até 5000 para exportação) |
 | GET | `/api/occurrences/:numero?snapshot=` | Histórico individual da ocorrência entre coletas |
 | GET | `/api/teams?municipality=&neighborhood=` | Resumo das equipes: ativas agora, ocorrências atuais/históricas, bairros, tempo médio e última atuação. Os filtros opcionais limitam a lista às equipes com atuação atual no município/bairro |
-| GET | `/api/teams/:team` | Detalhe da equipe: ocorrências ativas, histórico, entradas/saídas e bairros por onde passou |
+| GET | `/api/teams/activity?range=24h&municipality=&neighborhood=` | Série geral: equipes distintas com ocorrências ativas e vínculos equipe × ocorrência em cada coleta do período (`1h`, `6h`, `12h`, `24h`, `7d`, `30d`, `all`), respeitando o recorte regional |
+| GET | `/api/teams/:team` | Detalhe da equipe: ocorrências ativas, histórico, entradas/saídas e bairros por onde passou com primeiro/último registro |
+| GET | `/api/teams/:team/activity?range=24h` | Série da equipe: em quantas ocorrências distintas ela aparecia em cada coleta do período (zero quando não aparecia em nenhuma) |
 | GET | `/api/events?limit=&before=&category=&severity=` | Linha do tempo paginada por cursor. Categorias: `all`, `new`, `closed`, `status`, `affected`, `teams`, `region`, `state` |
 | GET | `/api/diff?from=&to=` | Diff completo entre duas coletas (padrão: penúltima → última) |
 | GET | `/api/snapshots?limit=` | Lista de coletas (mais recentes primeiro) com `changeStatus` (`baseline`, `changed`, `unchanged`), `eventCount` e `changeStats` (quantas mudaram/ficaram iguais, tempo médio entre mudanças e última mudança) |
@@ -162,7 +164,9 @@ A primeira coleta é a linha de base e **não gera eventos**. Eventos são imut�
 
 ### Equipes (`/api/teams` e `/api/teams/:team`)
 
-As equipes são extraídas de `occurrences.teams_json` (códigos como `V42161`). O resumo (`/api/teams`) percorre o histórico uma vez e depois é atualizado de forma incremental em memória a cada nova coleta; `avgDurationHours` é a média da duração informada na última coleta em que a equipe estava em cada ocorrência. O detalhe (`/api/teams/:team`) compara as coletas em ordem para detectar **entradas** (primeira aparição ou retorno após ausência) e **saídas** (equipe some da ocorrência ou a ocorrência sai da lista ativa, usando a coleta seguinte como horário), além de agregar os bairros visitados e o histórico de cada ocorrência atendida. Códigos inválidos retornam `400`; equipe inexistente retorna `404`.
+As equipes são extraídas de `occurrences.teams_json` (códigos como `V42161`). O resumo (`/api/teams`) percorre o histórico uma vez e depois é atualizado de forma incremental em memória a cada nova coleta; `avgDurationHours` é a média da duração informada na última coleta em que a equipe estava em cada ocorrência. O detalhe (`/api/teams/:team`) compara as coletas em ordem para detectar **entradas** (primeira aparição ou retorno após ausência) e **saídas** (equipe some da ocorrência na coleta seguinte — inclusive quando volta depois — ou a ocorrência sai da lista ativa, usando a coleta seguinte como horário), além de agregar os bairros visitados com `firstSeenAt`/`lastSeenAt` e o histórico de cada ocorrência atendida. Códigos inválidos retornam `400`; equipe inexistente retorna `404`.
+
+As séries de carga (`/api/teams/activity` e `/api/teams/:team/activity`) percorrem as coletas do período escolhido e devolvem um ponto por coleta: a geral conta **equipes distintas** com pelo menos uma ocorrência ativa (e os vínculos equipe × ocorrência) e a da equipe conta em quantas **ocorrências distintas** ela aparecia; quando não havia vínculo, o ponto vale zero. A série geral aceita `municipality`/`neighborhood` e devolve `snapshotsInRange`, `totalSnapshots`, `historyStartsAt`, `firstAt` e `lastAt` para a interface mostrar a janela realmente coberta.
 
 ### Coletas repetidas sem mudança na fonte
 
@@ -211,7 +215,7 @@ Padrões: `atenção ≥ 1`, `elevado ≥ 25`, `crítico ≥ 100`, `extremo ≥ 
 ## Testes
 
 ```bash
-npm test             # Vitest: 6 arquivos, 54 testes
+npm test             # Vitest: 7 arquivos, 58 testes
 npm run test:watch
 npm run typecheck
 npm run verify       # typecheck + testes + build de produção
