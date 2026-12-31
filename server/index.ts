@@ -197,7 +197,14 @@ app.get('/api/occurrences/:number', asyncRoute(async (req, res) => {
 }));
 
 app.get('/api/teams', asyncRoute(async (req, res) => {
-  res.json(await cachedJson(`teams:${req.originalUrl}`, () => getTeamsOverview()));
+  res.json(
+    await cachedJson(`teams:${req.originalUrl}`, () =>
+      getTeamsOverview({
+        municipality: strParam(req.query.municipality),
+        neighborhood: strParam(req.query.neighborhood),
+      }),
+    ),
+  );
 }));
 
 app.get('/api/teams/:team', asyncRoute(async (req, res) => {

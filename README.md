@@ -6,7 +6,7 @@ Este repositório é **somente backend**. O dashboard fica no repositório separ
 
 - **Stack:** Node.js 22.5+ (recomendado 24), TypeScript, Express 5, PostgreSQL (produção) / SQLite (fallback local), Redis (cache opcional), SSE.
 - **Fontes:** APIs públicas do [Mapa de Ocorrências da Light](https://mapa-ocorrencias.light.com.br/) (REN 1137) + GeoJSON oficial de bairros.
-- **Testes:** Vitest — 6 arquivos, 50 testes.
+- **Testes:** Vitest — 6 arquivos, 51 testes.
 - **Acesso:** leitura pública; coletas manuais e alterações de configuração exigem `ADMIN_TOKEN` (veja [Configurações](#configurações)).
 
 ---
@@ -84,7 +84,7 @@ Todas as rotas retornam JSON, exceto `/api/stream` (`text/event-stream`) e `/api
 | GET | `/api/region-detail?level=&key=&snapshot=&compareId=&compare=` | Região: métricas, delta, histórico e ocorrências |
 | GET | `/api/occurrences?snapshot=&q=&municipality=&neighborhood=&situation=&type=&team=any\|with\|without&minAffected=&sort=&order=&page=&pageSize=` | Ocorrências com facetas e resumo do filtro (`pageSize` até 5000 para exportação) |
 | GET | `/api/occurrences/:numero?snapshot=` | Histórico individual da ocorrência entre coletas |
-| GET | `/api/teams` | Resumo de todas as equipes: ativas agora, ocorrências atuais/históricas, bairros, tempo médio e última atuação |
+| GET | `/api/teams?municipality=&neighborhood=` | Resumo das equipes: ativas agora, ocorrências atuais/históricas, bairros, tempo médio e última atuação. Os filtros opcionais limitam a lista às equipes com atuação atual no município/bairro |
 | GET | `/api/teams/:team` | Detalhe da equipe: ocorrências ativas, histórico, entradas/saídas e bairros por onde passou |
 | GET | `/api/events?limit=&before=&category=&severity=` | Linha do tempo paginada por cursor. Categorias: `all`, `new`, `closed`, `status`, `affected`, `teams`, `region`, `state` |
 | GET | `/api/diff?from=&to=` | Diff completo entre duas coletas (padrão: penúltima → última) |
@@ -207,7 +207,7 @@ Padrões: `atenção ≥ 1`, `elevado ≥ 25`, `crítico ≥ 100`, `extremo ≥ 
 ## Testes
 
 ```bash
-npm test             # Vitest: 6 arquivos, 50 testes
+npm test             # Vitest: 6 arquivos, 51 testes
 npm run test:watch
 npm run typecheck
 npm run verify       # typecheck + testes + build de produção

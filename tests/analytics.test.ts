@@ -646,6 +646,23 @@ describe('equipes: histórico, entradas, saídas, lugares e tempo médio', () =>
     expect(t5.movements.map((m) => [m.type, m.at, m.snapshotId])).toEqual([['entered', T2, 2]]);
   });
 
+  it('filtra equipes em atuação atual por bairro e município', async () => {
+    const gavea = await analytics.getTeamsOverview({ neighborhood: 'RIO DE JANEIRO|GAVEA' });
+    expect(gavea.teams.map((t) => t.team)).toEqual(['T2', 'T5']);
+    expect(gavea.totals).toMatchObject({ teams: 2, activeTeams: 2, currentAssignments: 2, occurrencesWithTeams: 1, avgDurationHours: 1.2 });
+    expect(gavea.teams[0]).toMatchObject({ team: 'T2', active: true, currentOccurrences: 1, currentAffected: 25, currentRegions: 1, totalOccurrences: 1 });
+    expect(gavea.teams[0].currentRegions).toBe(1);
+
+    const rio = await analytics.getTeamsOverview({ municipality: 'RIO DE JANEIRO' });
+    expect(rio.teams.map((t) => t.team)).toEqual(['T1', 'T2', 'T3', 'T5']);
+    expect(rio.totals).toMatchObject({ teams: 4, activeTeams: 4, currentAssignments: 4, occurrencesWithTeams: 3 });
+    expect(rio.teams.find((t) => t.team === 'T4')).toBeUndefined();
+
+    const niteroi = await analytics.getTeamsOverview({ municipality: 'NITEROI' });
+    expect(niteroi.teams).toEqual([]);
+    expect(niteroi.totals).toMatchObject({ teams: 0, activeTeams: 0, currentAssignments: 0, occurrencesWithTeams: 0, avgDurationHours: null });
+  });
+
   it('valida o código e retorna 404 para equipe inexistente', async () => {
     await expectApiError(async () => analytics.getTeamDetail('T2%'), 400, 'Código de equipe inválido');
     await expectApiError(async () => analytics.getTeamDetail(''), 400, 'Código de equipe inválido');

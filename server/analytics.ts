@@ -846,13 +846,23 @@ interface TeamAggregate {
   durations: Map<string, number | null>;
 }
 
+interface CurrentRowSummary {
+  teams: string[];
+  municipalityKey: string;
+  neighborhoodKey: string;
+  affected: number;
+  duration: number | null;
+}
+
 interface TeamsCache {
   snapshotId: number;
   aggregates: Map<string, TeamAggregate>;
-  currentByTeam: Map<string, CurrentTeamStats>;
-  occurrencesWithTeams: number;
-  durationSum: number;
-  durationCount: number;
+  currentRows: CurrentRowSummary[];
+}
+
+export interface TeamsOverviewOptions {
+  municipality?: string;
+  neighborhood?: string;
 }
 
 // O histórico de equipes só cresce a cada coleta. Depois da primeira leitura completa,
@@ -874,7 +884,7 @@ function cloneAggregates(source: Map<string, TeamAggregate>): Map<string, TeamAg
   return copy;
 }
 
-export async function getTeamsOverview(): Promise<TeamsResponse> {
+export async function getTeamsOverview(options: TeamsOverviewOptions = {}): Promise<TeamsResponse> {
   const snapshot = await getLatestSnapshot();
   if (!snapshot) throw new ApiError(404, 'Ainda não há coletas.');
   const compareSnapshot = (await getPreviousComparableSnapshot(snapshot)) ?? (await getPreviousSnapshot(snapshot.id));
@@ -899,15 +909,7 @@ export async function getTeamsOverview(): Promise<TeamsResponse> {
 
   const sameSnapshot = Boolean(previous && previous.snapshotId === snapshot.id);
   const aggregates = previous ? cloneAggregates(previous.aggregates) : new Map<string, TeamAggregate>();
-  const currentByTeam = new Map<string, CurrentTeamStats>();
-  if (sameSnapshot && previous) {
-    for (const [team, current] of previous.currentByTeam) {
-      currentByTeam.set(team, { occurrences: current.occurrences, affected: current.affected, regions: new Set(current.regions) });
-    }
-  }
-  let durationSum = sameSnapshot && previous ? previous.durationSum : 0;
-  let durationCount = sameSnapshot && previous ? previous.durationCount : 0;
-  let occurrencesWithTeams = sameSnapshot && previous ? previous.occurrencesWithTeams : 0;
+  const currentRows: CurrentRowSummary[] = sameSnapshot && previous ? previous.currentRows : [];
 
   for (const row of rows) {
     const snapshotId = Number(row.snapshot_id);
@@ -919,13 +921,7 @@ export async function getTeamsOverview(): Promise<TeamsResponse> {
     const affected = Number(row.affected);
     const duration = row.duration_hours === null || row.duration_hours === undefined ? null : Number(row.duration_hours);
     const teams = parseTeamsJson(row.teams_json);
-    if (isCurrent) {
-      occurrencesWithTeams += 1;
-      if (duration !== null) {
-        durationSum += duration;
-        durationCount += 1;
-      }
-    }
+    if (isCurrent) currentRows.push({ teams, municipalityKey, neighborhoodKey, affected, duration });
 
     for (const team of teams) {
       let agg = aggregates.get(team);
@@ -947,20 +943,40 @@ export async function getTeamsOverview(): Promise<TeamsResponse> {
       if (at > agg.lastSeenAt) agg.lastSeenAt = at;
       // As linhas vêm em ordem crescente de coleta: o último valor é o mais recente da ocorrência.
       agg.durations.set(number, duration);
-
-      if (isCurrent) {
-        const current = currentByTeam.get(team) ?? { occurrences: 0, affected: 0, regions: new Set<string>() };
-        current.occurrences += 1;
-        current.affected += affected;
-        current.regions.add(neighborhoodKey);
-        currentByTeam.set(team, current);
-      }
     }
   }
 
-  teamsCache = { snapshotId: snapshot.id, aggregates, currentByTeam, occurrencesWithTeams, durationSum, durationCount };
+  teamsCache = { snapshotId: snapshot.id, aggregates, currentRows };
 
-  const list: TeamSummary[] = [...aggregates.entries()].map(([team, agg]) => {
+  // Filtros opcionais de município/bairro limitam a atuação atual (a lista devolve as
+  // equipes que estão na região agora, com os totais atuais restritos ao recorte).
+  const filterMunicipality = options.municipality?.trim() || null;
+  const filterNeighborhood = options.neighborhood?.trim() || null;
+  const scopedCurrent = currentRows.filter(
+    (row) =>
+      (!filterMunicipality || row.municipalityKey === filterMunicipality) &&
+      (!filterNeighborhood || row.neighborhoodKey === filterNeighborhood),
+  );
+  const currentByTeam = new Map<string, CurrentTeamStats>();
+  let durationSum = 0;
+  let durationCount = 0;
+  for (const row of scopedCurrent) {
+    if (row.duration !== null) {
+      durationSum += row.duration;
+      durationCount += 1;
+    }
+    for (const team of row.teams) {
+      const current = currentByTeam.get(team) ?? { occurrences: 0, affected: 0, regions: new Set<string>() };
+      current.occurrences += 1;
+      current.affected += row.affected;
+      current.regions.add(row.neighborhoodKey);
+      currentByTeam.set(team, current);
+    }
+  }
+
+  const scoped = Boolean(filterMunicipality || filterNeighborhood);
+  const entries = [...aggregates.entries()].filter(([team]) => !scoped || currentByTeam.has(team));
+  const list: TeamSummary[] = entries.map(([team, agg]) => {
     const current = currentByTeam.get(team);
     const durations = [...agg.durations.values()].filter((v): v is number => v !== null);
     return {
@@ -994,7 +1010,7 @@ export async function getTeamsOverview(): Promise<TeamsResponse> {
       teams: list.length,
       activeTeams: list.filter((t) => t.active).length,
       currentAssignments: list.reduce((sum, t) => sum + t.currentOccurrences, 0),
-      occurrencesWithTeams,
+      occurrencesWithTeams: scopedCurrent.length,
       avgDurationHours: durationCount ? durationSum / durationCount : null,
     },
   };
