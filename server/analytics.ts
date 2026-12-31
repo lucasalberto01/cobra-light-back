@@ -843,25 +843,68 @@ interface TeamAggregate {
   durations: Map<string, number | null>;
 }
 
+interface TeamsCache {
+  snapshotId: number;
+  aggregates: Map<string, TeamAggregate>;
+  currentByTeam: Map<string, CurrentTeamStats>;
+  occurrencesWithTeams: number;
+  durationSum: number;
+  durationCount: number;
+}
+
+// O histórico de equipes só cresce a cada coleta. Depois da primeira leitura completa,
+// cada nova coleta processa apenas as linhas novas (algumas centenas), não 115 mil.
+let teamsCache: TeamsCache | null = null;
+
+function cloneAggregates(source: Map<string, TeamAggregate>): Map<string, TeamAggregate> {
+  const copy = new Map<string, TeamAggregate>();
+  for (const [team, agg] of source) {
+    copy.set(team, {
+      numbers: new Set(agg.numbers),
+      places: new Set(agg.places),
+      municipalities: new Set(agg.municipalities),
+      firstSeenAt: agg.firstSeenAt,
+      lastSeenAt: agg.lastSeenAt,
+      durations: new Map(agg.durations),
+    });
+  }
+  return copy;
+}
+
 export async function getTeamsOverview(): Promise<TeamsResponse> {
   const snapshot = await getLatestSnapshot();
   if (!snapshot) throw new ApiError(404, 'Ainda não há coletas.');
   const compareSnapshot = await getPreviousSnapshot(snapshot.id);
 
-  // Uma única leitura sequencial e agregação em memória: no addon de produção o
-  // window function/JSON agregado no banco passava de 9 s; assim fica ~1,5 s.
+  const previous = teamsCache && teamsCache.snapshotId <= snapshot.id ? teamsCache : null;
+  const incremental = Boolean(previous && previous.snapshotId < snapshot.id);
   const snapshots = await listSnapshots(5000);
   const snapshotTime = new Map(snapshots.map((s) => [s.id, s.collectedAt]));
-  const rows = await dbQuery<Row>(`
-    SELECT snapshot_id, number, neighborhood_key, municipality_key, affected, duration_hours, chi, teams_json
-    FROM occurrences WHERE teams_count > 0 ORDER BY snapshot_id ASC
-  `);
+  const rows = incremental
+    ? await dbQuery<Row>(`
+        SELECT snapshot_id, number, neighborhood_key, municipality_key, affected, duration_hours, teams_json
+        FROM occurrences
+        WHERE teams_count > 0 AND snapshot_id > ? AND snapshot_id <= ?
+        ORDER BY snapshot_id ASC
+      `, [previous!.snapshotId, snapshot.id])
+    : previous && previous.snapshotId === snapshot.id
+      ? []
+      : await dbQuery<Row>(`
+          SELECT snapshot_id, number, neighborhood_key, municipality_key, affected, duration_hours, teams_json
+          FROM occurrences WHERE teams_count > 0 ORDER BY snapshot_id ASC
+        `);
 
-  const aggregates = new Map<string, TeamAggregate>();
+  const sameSnapshot = Boolean(previous && previous.snapshotId === snapshot.id);
+  const aggregates = previous ? cloneAggregates(previous.aggregates) : new Map<string, TeamAggregate>();
   const currentByTeam = new Map<string, CurrentTeamStats>();
-  let durationSum = 0;
-  let durationCount = 0;
-  let occurrencesWithTeams = 0;
+  if (sameSnapshot && previous) {
+    for (const [team, current] of previous.currentByTeam) {
+      currentByTeam.set(team, { occurrences: current.occurrences, affected: current.affected, regions: new Set(current.regions) });
+    }
+  }
+  let durationSum = sameSnapshot && previous ? previous.durationSum : 0;
+  let durationCount = sameSnapshot && previous ? previous.durationCount : 0;
+  let occurrencesWithTeams = sameSnapshot && previous ? previous.occurrencesWithTeams : 0;
 
   for (const row of rows) {
     const snapshotId = Number(row.snapshot_id);
@@ -911,6 +954,8 @@ export async function getTeamsOverview(): Promise<TeamsResponse> {
       }
     }
   }
+
+  teamsCache = { snapshotId: snapshot.id, aggregates, currentByTeam, occurrencesWithTeams, durationSum, durationCount };
 
   const list: TeamSummary[] = [...aggregates.entries()].map(([team, agg]) => {
     const current = currentByTeam.get(team);
