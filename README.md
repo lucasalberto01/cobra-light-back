@@ -6,7 +6,7 @@ Este repositório é **somente backend**. O dashboard fica no repositório separ
 
 - **Stack:** Node.js 22.5+ (recomendado 24), TypeScript, Express 5, PostgreSQL (produção) / SQLite (fallback local), Redis (cache opcional), SSE.
 - **Fontes:** APIs públicas do [Mapa de Ocorrências da Light](https://mapa-ocorrencias.light.com.br/) (REN 1137) + GeoJSON oficial de bairros.
-- **Testes:** Vitest — 6 arquivos, 51 testes.
+- **Testes:** Vitest — 6 arquivos, 52 testes.
 - **Acesso:** leitura pública; coletas manuais e alterações de configuração exigem `ADMIN_TOKEN` (veja [Configurações](#configurações)).
 
 ---
@@ -88,7 +88,7 @@ Todas as rotas retornam JSON, exceto `/api/stream` (`text/event-stream`) e `/api
 | GET | `/api/teams/:team` | Detalhe da equipe: ocorrências ativas, histórico, entradas/saídas e bairros por onde passou |
 | GET | `/api/events?limit=&before=&category=&severity=` | Linha do tempo paginada por cursor. Categorias: `all`, `new`, `closed`, `status`, `affected`, `teams`, `region`, `state` |
 | GET | `/api/diff?from=&to=` | Diff completo entre duas coletas (padrão: penúltima → última) |
-| GET | `/api/snapshots?limit=` | Lista enxuta de coletas para seletores |
+| GET | `/api/snapshots?limit=` | Lista de coletas (mais recentes primeiro) com `changeStatus` (`baseline`, `changed`, `unchanged`), `eventCount` e `changeStats` (quantas mudaram/ficaram iguais, tempo médio entre mudanças e última mudança) |
 | GET | `/api/system` | Coletor, banco, fontes, cobertura, execuções e configurações |
 | GET | `/api/settings` | Intervalo e limites de impacto atuais |
 | PUT | `/api/settings` | Atualiza `intervalSeconds` e/ou `thresholds` |
@@ -168,6 +168,10 @@ As equipes são extraídas de `occurrences.teams_json` (códigos como `V42161`).
 
 O coletor continua registrando uma coleta por ciclo mesmo quando a Light não publica uma mudança de estado (às vezes só o horário de atualização dos bairros muda). Para não mostrar `vs. coleta anterior = 0` indefinidamente, a comparação padrão de `/api/overview` (`baselineForDelta`), `/api/regions`, `/api/region-detail` e `/api/teams` ignora coletas com os mesmos indicadores principais (clientes sem energia, %, ocorrências, equipes, CHI e duração) e usa a última coleta anterior em que houve mudança; o campo `previous` continua sendo o snapshot imediatamente anterior. O `/api/diff` continua comparando exatamente as duas coletas escolhidas (e mostra diff vazio se forem idênticas).
 
+### Flags de mudança e tempo médio para mudar (`/api/snapshots`)
+
+Cada coleta recebe um `changeStatus`: `baseline` na primeira, `changed` quando gerou eventos ou mudou algum indicador principal em relação à coleta anterior, e `unchanged` quando repetiu os dados. `eventCount` traz quantos eventos foram gerados naquela coleta, e `changeStats.avgChangeIntervalSeconds` é a média dos intervalos entre a linha de base e as coletas que mudaram (ou entre mudanças consecutivas). Essas flags são calculadas pela API a partir dos eventos e dos snapshots, sem alterar o schema do banco.
+
 ### Comparador (`/api/diff`)
 
 Compara diretamente duas coletas quaisquer:
@@ -207,7 +211,7 @@ Padrões: `atenção ≥ 1`, `elevado ≥ 25`, `crítico ≥ 100`, `extremo ≥ 
 ## Testes
 
 ```bash
-npm test             # Vitest: 6 arquivos, 51 testes
+npm test             # Vitest: 6 arquivos, 52 testes
 npm run test:watch
 npm run typecheck
 npm run verify       # typecheck + testes + build de produção

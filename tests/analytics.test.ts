@@ -547,10 +547,34 @@ describe('sistema e opções de coleta', () => {
     expect(info.intervalSeconds).toBeGreaterThanOrEqual(15);
   });
 
-  it('lista opções de snapshot em ordem decrescente', async () => {
+  it('lista opções de snapshot em ordem decrescente com flag de mudança', async () => {
     const options = await analytics.getSnapshotOptions(10);
     expect(options.map((o) => o.id)).toEqual([3, 2, 1]);
     expect(options[1]).toMatchObject({ id: 2, customersAffected: 60, occurrencesCount: 4, teamsCount: 4, chi: 80.25, pctWithPower: 99.4, durationMs: 300 });
+    expect(options.map((o) => [o.id, o.changeStatus, o.eventCount])).toEqual([
+      [3, 'unchanged', 0],
+      [2, 'changed', 5],
+      [1, 'baseline', 0],
+    ]);
+  });
+
+  it('resume quantas coletas mudaram, ficaram iguais e o tempo médio entre mudanças', async () => {
+    const page = await analytics.getSnapshotsPage(10);
+    expect(page.total).toBe(3);
+    expect(page.items.map((s) => [s.id, s.changeStatus])).toEqual([[3, 'unchanged'], [2, 'changed'], [1, 'baseline']]);
+    expect(page.changeStats).toEqual({
+      baselineCount: 1,
+      changedCount: 1,
+      unchangedCount: 1,
+      avgChangeIntervalSeconds: 1800,
+      lastChangedSnapshotId: 2,
+      lastChangedAt: T2,
+    });
+
+    const onlyTwo = await analytics.getSnapshotsPage(2);
+    expect(onlyTwo.items.map((s) => s.id)).toEqual([3, 2]);
+    expect(onlyTwo.total).toBe(3);
+    expect(onlyTwo.changeStats).toEqual(page.changeStats);
   });
 });
 

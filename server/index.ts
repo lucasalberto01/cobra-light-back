@@ -15,7 +15,7 @@ import {
   getRegionDetail,
   getRegions,
   getSeries,
-  getSnapshotOptions,
+  getSnapshotsPage,
   getSystemInfo,
   getTeamDetail,
   getTeamsOverview,
@@ -230,9 +230,7 @@ app.get('/api/diff', asyncRoute(async (req, res) => {
 
 app.get('/api/snapshots', asyncRoute(async (req, res) => {
   const limit = Math.min(1000, Math.max(1, intParam(req.query.limit) ?? 300));
-  const items = await getSnapshotOptions(limit);
-  const total = await dbGet<{ n: number }>('SELECT COUNT(*) AS n FROM snapshots');
-  res.json({ items, total: Number(total?.n ?? 0) });
+  res.json(await cachedJson(`snapshots:${limit}`, () => getSnapshotsPage(limit)));
 }));
 
 app.get('/api/system', asyncRoute(async (_req, res) => {

@@ -19,6 +19,7 @@ import {
   mapOccurrence,
   mapSnapshot,
   regionMetricsOf,
+  snapshotsShareSourceData,
 } from './repo';
 import {
   situationKey,
@@ -52,6 +53,10 @@ import type {
   SeriesPoint,
   SeriesResponse,
   Snapshot,
+  SnapshotChangeStats,
+  SnapshotChangeStatus,
+  SnapshotOption,
+  SnapshotsResponse,
   SystemResponse,
   TeamDetailResponse,
   TeamMovement,
@@ -803,19 +808,83 @@ export async function getSystemInfo(): Promise<SystemResponse> {
   };
 }
 
-/** Lista enxuta de coletas para seletores de comparação e viagem no tempo. */
-export async function getSnapshotOptions(limit = 300): Promise<Array<Pick<Snapshot, 'id' | 'collectedAt' | 'sourceUpdatedAt' | 'customersAffected' | 'occurrencesCount' | 'teamsCount' | 'chi' | 'pctWithPower' | 'durationMs'>>> {
-  return (await listSnapshots(limit)).map((s) => ({
-    id: s.id,
-    collectedAt: s.collectedAt,
-    sourceUpdatedAt: s.sourceUpdatedAt,
-    customersAffected: s.customersAffected,
-    occurrencesCount: s.occurrencesCount,
-    teamsCount: s.teamsCount,
-    chi: s.chi,
-    pctWithPower: s.pctWithPower,
-    durationMs: s.durationMs,
-  }));
+/**
+ * Classifica cada coleta (em ordem crescente de id):
+ * - baseline: primeira coleta;
+ * - changed: gerou eventos ou mudou algum indicador principal em relação à anterior;
+ * - unchanged: repetiu a coleta anterior.
+ */
+async function buildSnapshotOptions(): Promise<SnapshotOption[]> {
+  const snapshots = (await listSnapshots(100000)).reverse();
+  const eventRows = await dbQuery<Row>('SELECT snapshot_id, COUNT(*) AS n FROM events GROUP BY snapshot_id');
+  const eventCounts = new Map(eventRows.map((row) => [Number(row.snapshot_id), Number(row.n)]));
+  return snapshots.map((snap, index) => {
+    const previous = index > 0 ? snapshots[index - 1] : null;
+    const eventCount = eventCounts.get(snap.id) ?? 0;
+    let changeStatus: SnapshotChangeStatus;
+    if (!previous) changeStatus = 'baseline';
+    else if (eventCount > 0 || !snapshotsShareSourceData(previous, snap)) changeStatus = 'changed';
+    else changeStatus = 'unchanged';
+    return {
+      id: snap.id,
+      collectedAt: snap.collectedAt,
+      sourceUpdatedAt: snap.sourceUpdatedAt,
+      customersAffected: snap.customersAffected,
+      occurrencesCount: snap.occurrencesCount,
+      teamsCount: snap.teamsCount,
+      chi: snap.chi,
+      pctWithPower: snap.pctWithPower,
+      durationMs: snap.durationMs,
+      changeStatus,
+      eventCount,
+    };
+  });
+}
+
+/** Lista enxuta de coletas (mais recentes primeiro), com flag de mudança/igual. */
+export async function getSnapshotOptions(limit = 300): Promise<SnapshotOption[]> {
+  const all = await buildSnapshotOptions();
+  return all.slice(-Math.max(1, Math.min(limit, 100000))).reverse();
+}
+
+export async function getSnapshotsPage(limit = 300): Promise<SnapshotsResponse> {
+  const all = await buildSnapshotOptions();
+  let baselineCount = 0;
+  let changedCount = 0;
+  let unchangedCount = 0;
+  let lastChanged: SnapshotOption | null = null;
+  const changeTimes: number[] = [];
+  for (const snap of all) {
+    if (snap.changeStatus === 'baseline') {
+      baselineCount += 1;
+      changeTimes.push(Date.parse(snap.collectedAt));
+    } else if (snap.changeStatus === 'changed') {
+      changedCount += 1;
+      lastChanged = snap;
+      changeTimes.push(Date.parse(snap.collectedAt));
+    } else {
+      unchangedCount += 1;
+    }
+  }
+  let avgChangeIntervalSeconds: number | null = null;
+  if (changeTimes.length >= 2) {
+    const gaps: number[] = [];
+    for (let i = 1; i < changeTimes.length; i += 1) {
+      const gap = (changeTimes[i] - changeTimes[i - 1]) / 1000;
+      if (Number.isFinite(gap) && gap >= 0) gaps.push(gap);
+    }
+    if (gaps.length) avgChangeIntervalSeconds = gaps.reduce((sum, value) => sum + value, 0) / gaps.length;
+  }
+  const changeStats: SnapshotChangeStats = {
+    baselineCount,
+    changedCount,
+    unchangedCount,
+    avgChangeIntervalSeconds,
+    lastChangedSnapshotId: lastChanged?.id ?? null,
+    lastChangedAt: lastChanged?.collectedAt ?? null,
+  };
+  const safeLimit = Math.max(1, Math.min(limit, 100000));
+  return { items: all.slice(-safeLimit).reverse(), total: all.length, changeStats };
 }
 
 // ---------------------------------------------------------------------------
