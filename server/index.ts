@@ -2,7 +2,8 @@ import './env';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import compression from 'compression';
 import cors from 'cors';
-import { db, getSetting, setSetting } from './db';
+import { closeDatabase, DB_MODE, dbGet, ensureDb, getDatabaseInfo, getSetting, setSetting } from './db';
+import { cacheStatus, cachedJson, closeCache, invalidateCache } from './cache';
 import { ApiError } from './errors';
 import { getGeoIndex } from './geo-index';
 import {
@@ -113,8 +114,8 @@ app.use('/api', (_req, res, next) => {
 // ---------------------------------------------------------------------------
 // API
 // ---------------------------------------------------------------------------
-app.get('/api/health', (_req, res) => {
-  const latest = getLatestSnapshot();
+app.get('/api/health', asyncRoute(async (_req, res) => {
+  const latest = await getLatestSnapshot();
   res.json({
     ok: true,
     version: APP_VERSION,
@@ -122,15 +123,16 @@ app.get('/api/health', (_req, res) => {
     latestSnapshotId: latest?.id ?? null,
     latestCollectedAt: latest?.collectedAt ?? null,
     collector: getCollectorState(),
+    database: { engine: (await getDatabaseInfo()).path, cache: cacheStatus() },
   });
-});
-
-app.get('/api/overview', asyncRoute((_req, res) => {
-  res.json(getOverview());
 }));
 
-app.get('/api/series', asyncRoute((req, res) => {
-  res.json(
+app.get('/api/overview', asyncRoute(async (req, res) => {
+  res.json(await cachedJson(`overview:${req.originalUrl}`, () => getOverview()));
+}));
+
+app.get('/api/series', asyncRoute(async (req, res) => {
+  const result = await cachedJson(`series:${req.originalUrl}`, () =>
     getSeries({
       range: strParam(req.query.range) ?? '24h',
       fromId: intParam(req.query.from),
@@ -138,35 +140,38 @@ app.get('/api/series', asyncRoute((req, res) => {
       maxPoints: intParam(req.query.maxPoints) ?? 400,
     }),
   );
+  res.json(result);
 }));
 
-app.get('/api/regions', asyncRoute((req, res) => {
+app.get('/api/regions', asyncRoute(async (req, res) => {
   const level = req.query.level === 'municipality' ? 'municipality' : 'neighborhood';
-  res.json(
+  const result = await cachedJson(`regions:${req.originalUrl}`, () =>
     getRegions(level, {
       snapshotId: intParam(req.query.snapshot),
       compareId: intParam(req.query.compareId),
       compareMode: req.query.compare === 'none' ? 'none' : req.query.compare === 'first' ? 'first' : 'previous',
     }),
   );
+  res.json(result);
 }));
 
-app.get('/api/region-detail', asyncRoute((req, res) => {
+app.get('/api/region-detail', asyncRoute(async (req, res) => {
   const level = req.query.level === 'municipality' ? 'municipality' : 'neighborhood';
   const key = strParam(req.query.key);
   if (!key) throw new ApiError(400, 'Informe a região (key).');
-  res.json(
+  const result = await cachedJson(`region-detail:${req.originalUrl}`, () =>
     getRegionDetail(level, key, {
       snapshotId: intParam(req.query.snapshot),
       compareId: intParam(req.query.compareId),
       compareMode: req.query.compare === 'none' ? 'none' : 'previous',
     }),
   );
+  res.json(result);
 }));
 
-app.get('/api/occurrences', asyncRoute((req, res) => {
+app.get('/api/occurrences', asyncRoute(async (req, res) => {
   const team = req.query.team === 'with' || req.query.team === 'without' ? req.query.team : 'any';
-  res.json(
+  const result = await cachedJson(`occurrences:${req.originalUrl}`, () =>
     getOccurrences({
       snapshotId: intParam(req.query.snapshot),
       q: strParam(req.query.q),
@@ -182,14 +187,15 @@ app.get('/api/occurrences', asyncRoute((req, res) => {
       pageSize: intParam(req.query.pageSize) ?? 25,
     }),
   );
+  res.json(result);
 }));
 
-app.get('/api/occurrences/:number', asyncRoute((req, res) => {
-  res.json(getOccurrenceDetail(String(req.params.number), intParam(req.query.snapshot)));
+app.get('/api/occurrences/:number', asyncRoute(async (req, res) => {
+  res.json(await getOccurrenceDetail(String(req.params.number), intParam(req.query.snapshot)));
 }));
 
-app.get('/api/events', asyncRoute((req, res) => {
-  res.json(
+app.get('/api/events', asyncRoute(async (req, res) => {
+  const result = await cachedJson(`events:${req.originalUrl}`, () =>
     getEvents({
       limit: intParam(req.query.limit) ?? 40,
       beforeId: intParam(req.query.before),
@@ -197,48 +203,51 @@ app.get('/api/events', asyncRoute((req, res) => {
       severity: strParam(req.query.severity),
     }),
   );
+  res.json(result);
 }));
 
-app.get('/api/diff', asyncRoute((req, res) => {
-  res.json(getDiff(intParam(req.query.from), intParam(req.query.to)));
+app.get('/api/diff', asyncRoute(async (req, res) => {
+  res.json(await getDiff(intParam(req.query.from), intParam(req.query.to)));
 }));
 
-app.get('/api/snapshots', asyncRoute((req, res) => {
+app.get('/api/snapshots', asyncRoute(async (req, res) => {
   const limit = Math.min(1000, Math.max(1, intParam(req.query.limit) ?? 300));
-  const items = getSnapshotOptions(limit);
-  res.json({ items, total: Number((db.prepare('SELECT COUNT(*) AS n FROM snapshots').get() as { n: number }).n) });
+  const items = await getSnapshotOptions(limit);
+  const total = await dbGet<{ n: number }>('SELECT COUNT(*) AS n FROM snapshots');
+  res.json({ items, total: Number(total?.n ?? 0) });
 }));
 
-app.get('/api/system', asyncRoute((_req, res) => {
-  res.json(getSystemInfo());
+app.get('/api/system', asyncRoute(async (_req, res) => {
+  res.json(await cachedJson('system', () => getSystemInfo()));
 }));
 
-const settingsPayload = (req: Request) => ({
+const settingsPayload = async (req: Request) => ({
   intervalSeconds: getCollectorState().intervalSeconds,
-  thresholds: getThresholds(),
+  thresholds: await getThresholds(),
   version: APP_VERSION,
   admin: { authorized: isAdmin(req), configured: Boolean(getAdminToken()) },
 });
 
-app.get('/api/settings', asyncRoute((req, res) => {
-  res.json(settingsPayload(req));
+app.get('/api/settings', asyncRoute(async (req, res) => {
+  res.json(await settingsPayload(req));
 }));
 
-app.put('/api/settings', requireAdmin, asyncRoute((req, res) => {
+app.put('/api/settings', requireAdmin, asyncRoute(async (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   if (body.intervalSeconds !== undefined) {
     const value = Number(body.intervalSeconds);
     if (!Number.isFinite(value) || value < 15 || value > 3600) {
       throw new ApiError(400, 'O intervalo de coleta deve ficar entre 15 e 3600 segundos.');
     }
-    updateInterval(Math.round(value));
+    await updateInterval(Math.round(value));
   }
   if (body.thresholds !== undefined) {
     const thresholds = validateThresholds(body.thresholds);
     if (!thresholds) throw new ApiError(400, 'Limites inválidos. Use valores crescentes: atenção ≤ elevado ≤ crítico ≤ extremo.');
-    setSetting('impact_thresholds', thresholds);
+    await setSetting('impact_thresholds', thresholds);
   }
-  res.json(settingsPayload(req));
+  await invalidateCache();
+  res.json(await settingsPayload(req));
 }));
 
 app.post('/api/collect', requireAdmin, asyncRoute(async (_req, res) => {
@@ -262,8 +271,8 @@ app.post('/api/collect', requireAdmin, asyncRoute(async (_req, res) => {
 }));
 
 // Compatibilidade para quem preferir chamar de /api/geo/coverage
-app.get('/api/geo/coverage', asyncRoute((_req, res) => {
-  res.json(getGeoStats());
+app.get('/api/geo/coverage', asyncRoute(async (_req, res) => {
+  res.json(await getGeoStats());
 }));
 
 // Geometria normalizada dos bairros: fonte única para o mapa do frontend (separado).
@@ -311,31 +320,36 @@ app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
 // ---------------------------------------------------------------------------
 // Inicialização
 // ---------------------------------------------------------------------------
+// Aguarda o banco (schema PostgreSQL ou SQLite) antes de aceitar requisições.
+try {
+  await ensureDb();
+  if (!(await getSetting('impact_thresholds', null))) await setSetting('impact_thresholds', DEFAULT_THRESHOLDS);
+} catch (error) {
+  console.error('[cobra-light] falha ao inicializar o banco:', error instanceof Error ? error.message : error);
+  process.exit(1);
+}
+
 const server = app.listen(PORT, HOST, () => {
   console.log(`\n  ⚡ Cobra Light API · http://localhost:${PORT} (bind ${HOST})`);
   console.log(`     CORS: ${allowAllOrigins ? 'qualquer origem (*)' : allowedOrigins.join(', ')}`);
+  console.log(`     Banco: ${DB_MODE === 'postgres' ? 'PostgreSQL' : 'SQLite'} · Cache: ${cacheStatus() === 'redis' ? 'Redis' : 'desligado'}`);
   if (process.env.DISABLE_COLLECTOR === '1') {
     console.log('     Coletor embutido DESATIVADO (DISABLE_COLLECTOR=1). Use "npm run collect".');
   } else {
-    startScheduler();
     console.log(`     Coletor automático ativo · intervalo de ${getCollectorState().intervalSeconds}s`);
   }
   console.log('');
 });
 
-// Garante que valores padrão existam para a API de configurações.
-if (!getSetting('impact_thresholds', null)) setSetting('impact_thresholds', DEFAULT_THRESHOLDS);
+if (process.env.DISABLE_COLLECTOR !== '1') {
+  await startScheduler().catch((error) => console.warn('[cobra-light] falha ao iniciar o coletor:', error instanceof Error ? error.message : error));
+}
 
 function shutdown() {
   console.log('\n[cobra-light] encerrando…');
   stopScheduler();
   server.close(() => {
-    try {
-      db.close();
-    } catch {
-      /* ignore */
-    }
-    process.exit(0);
+    void Promise.allSettled([closeDatabase(), closeCache()]).finally(() => process.exit(0));
   });
   setTimeout(() => process.exit(0), 1500).unref();
 }

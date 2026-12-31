@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { db, getSetting, DB_PATH } from './db';
+import { dbGet, dbQuery, getSetting, getDatabaseInfo } from './db';
 import { ApiError } from './errors';
 import { getGeoIndex } from './geo-index';
 import { LIGHT_BASE_URL, LIGHT_PATHS } from './light';
@@ -65,8 +65,8 @@ export const RANGE_MS: Record<string, number> = {
   '30d': 30 * 24 * 3600_000,
 };
 
-export function getThresholds(): ImpactThresholds {
-  return validateThresholds(getSetting('impact_thresholds', DEFAULT_THRESHOLDS)) ?? DEFAULT_THRESHOLDS;
+export async function getThresholds(): Promise<ImpactThresholds> {
+  return validateThresholds(await getSetting('impact_thresholds', DEFAULT_THRESHOLDS)) ?? DEFAULT_THRESHOLDS;
 }
 
 function applyThresholds(rows: RegionRow[], thresholds: ImpactThresholds): RegionRow[] {
@@ -106,10 +106,10 @@ export interface SeriesOptions {
   maxPoints?: number;
 }
 
-export function getSeries(options: SeriesOptions = {}): SeriesResponse {
+export async function getSeries(options: SeriesOptions = {}): Promise<SeriesResponse> {
   const range = options.range ?? '24h';
   const maxPoints = Math.min(Math.max(options.maxPoints ?? 400, 2), 2000);
-  const to = options.toId ? getSnapshot(options.toId) : getLatestSnapshot();
+  const to = options.toId ? await getSnapshot(options.toId) : await getLatestSnapshot();
   const empty: SeriesResponse = {
     range,
     points: [],
@@ -122,17 +122,17 @@ export function getSeries(options: SeriesOptions = {}): SeriesResponse {
 
   let rows: Snapshot[];
   if (options.fromId) {
-    const from = getSnapshot(options.fromId);
+    const from = await getSnapshot(options.fromId);
     if (!from) throw new ApiError(404, 'Snapshot inicial não encontrado');
     if (from.id > to.id) throw new ApiError(400, 'O snapshot inicial deve ser anterior ao final');
-    rows = (db.prepare('SELECT * FROM snapshots WHERE id >= ? AND id <= ? ORDER BY id ASC').all(from.id, to.id) as Row[]).map(mapSnapshot);
+    rows = (await dbQuery<Row>('SELECT * FROM snapshots WHERE id >= ? AND id <= ? ORDER BY id ASC', [from.id, to.id])).map(mapSnapshot);
   } else if (range === 'all') {
-    rows = (db.prepare('SELECT * FROM snapshots WHERE id <= ? ORDER BY id ASC').all(to.id) as Row[]).map(mapSnapshot);
+    rows = (await dbQuery<Row>('SELECT * FROM snapshots WHERE id <= ? ORDER BY id ASC', [to.id])).map(mapSnapshot);
   } else {
     const span = RANGE_MS[range];
     if (!span) throw new ApiError(400, 'Período inválido');
     const startIso = new Date(Date.parse(to.collectedAt) - span).toISOString();
-    rows = (db.prepare('SELECT * FROM snapshots WHERE collected_at >= ? AND collected_at <= ? AND id <= ? ORDER BY id ASC').all(startIso, to.collectedAt, to.id) as Row[]).map(mapSnapshot);
+    rows = (await dbQuery<Row>('SELECT * FROM snapshots WHERE collected_at >= ? AND collected_at <= ? AND id <= ? ORDER BY id ASC', [startIso, to.collectedAt, to.id])).map(mapSnapshot);
   }
 
   if (!rows.length) {
@@ -177,32 +177,30 @@ export function getSeries(options: SeriesOptions = {}): SeriesResponse {
   };
 }
 
-export function getOverview(): OverviewResponse {
-  const latest = getLatestSnapshot();
+export async function getOverview(): Promise<OverviewResponse> {
+  const latest = await getLatestSnapshot();
   if (!latest) throw new ApiError(404, 'Ainda não há coletas. Aguarde a primeira coleta ou execute npm run collect.');
-  const previous = getPreviousSnapshot(latest.id);
-  const thresholds = getThresholds();
+  const previous = await getPreviousSnapshot(latest.id);
+  const thresholds = await getThresholds();
 
-  let historyResponse = getSeries({ range: '24h', toId: latest.id, maxPoints: 240 });
-  if (historyResponse.points.length < 2) historyResponse = getSeries({ range: 'all', toId: latest.id, maxPoints: 240 });
+  let historyResponse = await getSeries({ range: '24h', toId: latest.id, maxPoints: 240 });
+  if (historyResponse.points.length < 2) historyResponse = await getSeries({ range: 'all', toId: latest.id, maxPoints: 240 });
 
-  const currentMun = getRegionRows(latest.id, 'municipality');
-  const prevMun = previous ? getRegionRows(previous.id, 'municipality') : null;
-  const currentNei = getRegionRows(latest.id, 'neighborhood');
-  const prevNei = previous ? getRegionRows(previous.id, 'neighborhood') : null;
+  const currentMun = await getRegionRows(latest.id, 'municipality');
+  const prevMun = previous ? await getRegionRows(previous.id, 'municipality') : null;
+  const currentNei = await getRegionRows(latest.id, 'neighborhood');
+  const prevNei = previous ? await getRegionRows(previous.id, 'neighborhood') : null;
   const municipalities = withComparison(currentMun, prevMun, thresholds);
   const neighborhoods = withComparison(currentNei, prevNei, thresholds);
   const topNeighborhoods = [...neighborhoods]
     .sort((a, b) => b.affected - a.affected || b.occurrences - a.occurrences)
     .slice(0, 8);
 
-  const topOccurrences = getOccurrencesForSnapshot(latest.id, 8);
+  const topOccurrences = await getOccurrencesForSnapshot(latest.id, 8);
 
-  const recentEvents = (db.prepare('SELECT * FROM events ORDER BY id DESC LIMIT 8').all() as Row[]).map(mapEvent);
+  const recentEvents = (await dbQuery<Row>('SELECT * FROM events ORDER BY id DESC LIMIT 8')).map(mapEvent);
 
-  const situationRows = db
-    .prepare('SELECT situation, COUNT(*) AS count, COALESCE(SUM(affected), 0) AS affected FROM occurrences WHERE snapshot_id = ? GROUP BY situation ORDER BY count DESC')
-    .all(latest.id) as Row[];
+  const situationRows = await dbQuery<Row>('SELECT situation, COUNT(*) AS count, COALESCE(SUM(affected), 0) AS affected FROM occurrences WHERE snapshot_id = ? GROUP BY situation ORDER BY count DESC', [latest.id]);
   const situationBreakdown = situationRows.map((row) => ({
     situation: situationLabel(row.situation),
     situationKey: situationKey(row.situation),
@@ -210,8 +208,7 @@ export function getOverview(): OverviewResponse {
     affected: Number(row.affected),
   }));
 
-  const agingRows = db
-    .prepare(`
+  const agingRows = await dbQuery<Row>(`
       SELECT bucket, COUNT(*) AS count, COALESCE(SUM(affected), 0) AS affected FROM (
         SELECT affected, CASE
           WHEN duration_hours IS NULL THEN 'Sem duração'
@@ -222,9 +219,8 @@ export function getOverview(): OverviewResponse {
           ELSE 'Mais de 72h'
         END AS bucket
         FROM occurrences WHERE snapshot_id = ?
-      ) GROUP BY bucket
-    `)
-    .all(latest.id) as Row[];
+      ) AS aging_base GROUP BY bucket
+    `, [latest.id]);
   const bucketOrder = ['Até 1h', '1h a 6h', '6h a 24h', '24h a 72h', 'Mais de 72h', 'Sem duração'];
   const aging = agingRows
     .map((row) => ({ bucket: String(row.bucket), count: Number(row.count), affected: Number(row.affected) }))
@@ -241,7 +237,7 @@ export function getOverview(): OverviewResponse {
     recentEvents,
     situationBreakdown,
     aging,
-    coverage: getGeoStats(),
+    coverage: await getGeoStats(),
     collector: getCollectorState(),
     thresholds,
   };
@@ -253,10 +249,10 @@ export interface RegionOptions {
   compareMode?: 'previous' | 'first' | 'none';
 }
 
-function resolveCompare(current: Snapshot, options: RegionOptions): Snapshot | null {
+async function resolveCompare(current: Snapshot, options: RegionOptions): Promise<Snapshot | null> {
   if (options.compareMode === 'none') return null;
   if (options.compareId) {
-    const snap = getSnapshot(options.compareId);
+    const snap = await getSnapshot(options.compareId);
     if (!snap) throw new ApiError(404, 'Snapshot de comparação não encontrado');
     return snap;
   }
@@ -264,13 +260,13 @@ function resolveCompare(current: Snapshot, options: RegionOptions): Snapshot | n
   return getPreviousSnapshot(current.id);
 }
 
-export function getRegions(level: 'municipality' | 'neighborhood', options: RegionOptions = {}): RegionsResponse {
-  const current = options.snapshotId ? getSnapshot(options.snapshotId) : getLatestSnapshot();
+export async function getRegions(level: 'municipality' | 'neighborhood', options: RegionOptions = {}): Promise<RegionsResponse> {
+  const current = options.snapshotId ? await getSnapshot(options.snapshotId) : await getLatestSnapshot();
   if (!current) throw new ApiError(404, 'Ainda não há coletas.');
-  const compare = resolveCompare(current, options);
-  const thresholds = getThresholds();
-  const currentRows = getRegionRows(current.id, level);
-  const compareRows = compare ? getRegionRows(compare.id, level) : null;
+  const compare = await resolveCompare(current, options);
+  const thresholds = await getThresholds();
+  const currentRows = await getRegionRows(current.id, level);
+  const compareRows = compare ? await getRegionRows(compare.id, level) : null;
   const regions = withComparison(currentRows, compareRows, thresholds);
   return {
     level,
@@ -288,30 +284,28 @@ export function getRegions(level: 'municipality' | 'neighborhood', options: Regi
   };
 }
 
-export function getRegionDetail(level: 'municipality' | 'neighborhood', key: string, options: RegionOptions = {}): import('../shared/types').RegionDetailResponse {
-  const current = options.snapshotId ? getSnapshot(options.snapshotId) : getLatestSnapshot();
+export async function getRegionDetail(level: 'municipality' | 'neighborhood', key: string, options: RegionOptions = {}): Promise<import('../shared/types').RegionDetailResponse> {
+  const current = options.snapshotId ? await getSnapshot(options.snapshotId) : await getLatestSnapshot();
   if (!current) throw new ApiError(404, 'Ainda não há coletas.');
-  const compare = resolveCompare(current, options);
-  const thresholds = getThresholds();
-  const currentRows = getRegionRows(current.id, level);
+  const compare = await resolveCompare(current, options);
+  const thresholds = await getThresholds();
+  const currentRows = await getRegionRows(current.id, level);
   const target = currentRows.find((r) => r.key === key);
   if (!target) throw new ApiError(404, 'Região não encontrada nesta coleta');
-  const compareRows = compare ? getRegionRows(compare.id, level) : [];
+  const compareRows = compare ? await getRegionRows(compare.id, level) : [];
   const [region] = withComparison([target], compareRows, thresholds);
 
-  const historyRows = (
-    level === 'municipality'
-      ? db.prepare(`
-          SELECT m.snapshot_id, s.collected_at AS t, m.affected, m.occurrences, m.teams, m.chi
-          FROM municipalities m JOIN snapshots s ON s.id = m.snapshot_id
-          WHERE m.municipality_key = ? AND m.snapshot_id <= ? ORDER BY m.snapshot_id ASC
-        `).all(key, current.id)
-      : db.prepare(`
-          SELECT n.snapshot_id, s.collected_at AS t, n.affected, n.occurrences, n.teams, n.chi
-          FROM neighborhoods n JOIN snapshots s ON s.id = n.snapshot_id
-          WHERE n.region_key = ? AND n.snapshot_id <= ? ORDER BY n.snapshot_id ASC
-        `).all(key, current.id)
-  ) as Row[];
+  const historyRows = level === 'municipality'
+    ? await dbQuery<Row>(`
+        SELECT m.snapshot_id, s.collected_at AS t, m.affected, m.occurrences, m.teams, m.chi
+        FROM municipalities m JOIN snapshots s ON s.id = m.snapshot_id
+        WHERE m.municipality_key = ? AND m.snapshot_id <= ? ORDER BY m.snapshot_id ASC
+      `, [key, current.id])
+    : await dbQuery<Row>(`
+        SELECT n.snapshot_id, s.collected_at AS t, n.affected, n.occurrences, n.teams, n.chi
+        FROM neighborhoods n JOIN snapshots s ON s.id = n.snapshot_id
+        WHERE n.region_key = ? AND n.snapshot_id <= ? ORDER BY n.snapshot_id ASC
+      `, [key, current.id]);
 
   const history = downsample(historyRows, 240).map((row) => ({
     snapshotId: Number(row.snapshot_id),
@@ -324,9 +318,9 @@ export function getRegionDetail(level: 'municipality' | 'neighborhood', key: str
 
   let occurrences: Occurrence[];
   if (level === 'municipality') {
-    occurrences = (db.prepare('SELECT * FROM occurrences WHERE snapshot_id = ? AND municipality_key = ? ORDER BY affected DESC, chi DESC LIMIT 50').all(current.id, target.municipalityKey) as Row[]).map(mapOccurrence);
+    occurrences = (await dbQuery<Row>('SELECT * FROM occurrences WHERE snapshot_id = ? AND municipality_key = ? ORDER BY affected DESC, chi DESC LIMIT 50', [current.id, target.municipalityKey])).map(mapOccurrence);
   } else {
-    occurrences = (db.prepare('SELECT * FROM occurrences WHERE snapshot_id = ? AND municipality_key = ? AND neighborhood_key = ? ORDER BY affected DESC, chi DESC LIMIT 50').all(current.id, target.municipalityKey, target.key) as Row[]).map(mapOccurrence);
+    occurrences = (await dbQuery<Row>('SELECT * FROM occurrences WHERE snapshot_id = ? AND municipality_key = ? AND neighborhood_key = ? ORDER BY affected DESC, chi DESC LIMIT 50', [current.id, target.municipalityKey, target.key])).map(mapOccurrence);
   }
 
   return { level, region, history, occurrences, compareSnapshot: compare };
@@ -358,7 +352,7 @@ function buildOccurrenceFilter(query: OccurrenceQuery, snapshotId: number): { wh
   const params: Array<string | number> = [snapshotId];
   if (query.q?.trim()) {
     const like = `%${escapeLike(query.q.trim())}%`;
-    clauses.push("(number LIKE ? ESCAPE '\\' OR municipality LIKE ? ESCAPE '\\' OR neighborhood LIKE ? ESCAPE '\\' OR teams_json LIKE ? ESCAPE '\\')");
+    clauses.push("(LOWER(number) LIKE LOWER(?) ESCAPE '\\' OR LOWER(municipality) LIKE LOWER(?) ESCAPE '\\' OR LOWER(neighborhood) LIKE LOWER(?) ESCAPE '\\' OR LOWER(teams_json) LIKE LOWER(?) ESCAPE '\\')");
     params.push(like, like, like, like);
   }
   if (query.municipality) {
@@ -394,8 +388,8 @@ const OCCURRENCE_SORTS: Record<string, { col: string; extra: string }> = {
   number: { col: 'number', extra: '' },
 };
 
-export function getOccurrences(query: OccurrenceQuery = {}): OccurrencesResponse {
-  const snapshot = query.snapshotId ? getSnapshot(query.snapshotId) : getLatestSnapshot();
+export async function getOccurrences(query: OccurrenceQuery = {}): Promise<OccurrencesResponse> {
+  const snapshot = query.snapshotId ? await getSnapshot(query.snapshotId) : await getLatestSnapshot();
   if (!snapshot) throw new ApiError(404, 'Ainda não há coletas.');
   const page = Math.max(1, Math.round(query.page ?? 1));
   const pageSize = Math.min(5000, Math.max(1, Math.round(query.pageSize ?? 25)));
@@ -403,31 +397,32 @@ export function getOccurrences(query: OccurrenceQuery = {}): OccurrencesResponse
   const dir = query.order === 'asc' ? 'ASC' : 'DESC';
   const { where, params } = buildOccurrenceFilter(query, snapshot.id);
 
-  const total = Number((db.prepare(`SELECT COUNT(*) AS n FROM occurrences WHERE ${where}`).get(...params) as Row).n);
-  const summaryRow = db.prepare(`
+  const totalRow = await dbGet<Row>(`SELECT COUNT(*) AS n FROM occurrences WHERE ${where}`, params);
+  const total = Number(totalRow?.n ?? 0);
+  const summaryRow = (await dbGet<Row>(`
     SELECT COALESCE(SUM(affected),0) AS affected,
            COALESCE(SUM(CASE WHEN teams_count > 0 THEN 1 ELSE 0 END),0) AS with_teams,
            COALESCE(SUM(CASE WHEN teams_count = 0 THEN 1 ELSE 0 END),0) AS without_teams,
            COALESCE(SUM(teams_count),0) AS teams
     FROM occurrences WHERE ${where}
-  `).get(...params) as Row;
+  `, params)) as Row;
 
-  const rows = db.prepare(`
+  const rows = await dbQuery<Row>(`
     SELECT * FROM occurrences WHERE ${where}
     ORDER BY ${sort.col} ${dir}${sort.extra} LIMIT ? OFFSET ?
-  `).all(...params, pageSize, (page - 1) * pageSize) as Row[];
+  `, [...params, pageSize, (page - 1) * pageSize]);
 
-  const munFacets = db.prepare(`
+  const munFacets = await dbQuery<Row>(`
     SELECT municipality_key AS key, MIN(municipality) AS name, COUNT(*) AS count
     FROM occurrences WHERE snapshot_id = ? GROUP BY municipality_key ORDER BY count DESC, name ASC
-  `).all(snapshot.id) as Row[];
-  const neiFacets = db.prepare(`
+  `, [snapshot.id]);
+  const neiFacets = await dbQuery<Row>(`
     SELECT neighborhood_key AS key, MIN(municipality_key) AS municipality_key, MIN(municipality) AS municipality,
            MIN(neighborhood) AS name, COUNT(*) AS count
     FROM occurrences WHERE snapshot_id = ? GROUP BY municipality_key, neighborhood_key ORDER BY name ASC
-  `).all(snapshot.id) as Row[];
-  const sitFacets = db.prepare('SELECT situation, COUNT(*) AS count FROM occurrences WHERE snapshot_id = ? GROUP BY situation ORDER BY count DESC').all(snapshot.id) as Row[];
-  const typeFacets = db.prepare('SELECT type, COUNT(*) AS count FROM occurrences WHERE snapshot_id = ? GROUP BY type ORDER BY count DESC').all(snapshot.id) as Row[];
+  `, [snapshot.id]);
+  const sitFacets = await dbQuery<Row>('SELECT situation, COUNT(*) AS count FROM occurrences WHERE snapshot_id = ? GROUP BY situation ORDER BY count DESC', [snapshot.id]);
+  const typeFacets = await dbQuery<Row>('SELECT type, COUNT(*) AS count FROM occurrences WHERE snapshot_id = ? GROUP BY type ORDER BY count DESC', [snapshot.id]);
 
   return {
     items: rows.map(mapOccurrence),
@@ -450,14 +445,14 @@ export function getOccurrences(query: OccurrenceQuery = {}): OccurrencesResponse
   };
 }
 
-export function getOccurrenceDetail(number: string, snapshotId?: number | null): OccurrenceDetailResponse {
-  const requested = snapshotId ? getSnapshot(snapshotId) : getLatestSnapshot();
+export async function getOccurrenceDetail(number: string, snapshotId?: number | null): Promise<OccurrenceDetailResponse> {
+  const requested = snapshotId ? await getSnapshot(snapshotId) : await getLatestSnapshot();
   if (!requested) throw new ApiError(404, 'Ainda não há coletas.');
-  const rows = db.prepare(`
+  const rows = await dbQuery<Row>(`
     SELECT o.*, s.collected_at AS seen_at FROM occurrences o
     JOIN snapshots s ON s.id = o.snapshot_id
     WHERE o.number = ? AND o.snapshot_id <= ? ORDER BY o.snapshot_id ASC
-  `).all(number, requested.id) as Row[];
+  `, [number, requested.id]);
   if (!rows.length) throw new ApiError(404, 'Ocorrência não encontrada neste histórico');
   const currentRow = [...rows].reverse().find((r) => Number(r.snapshot_id) === requested.id) ?? rows[rows.length - 1];
   const occurrence = { ...mapOccurrence(currentRow), firstSeenAt: String(rows[0].seen_at), lastSeenAt: String(currentRow.seen_at) };
@@ -480,7 +475,7 @@ export function getOccurrenceDetail(number: string, snapshotId?: number | null):
     })),
     200,
   );
-  const events = (db.prepare('SELECT * FROM events WHERE occurrence_number = ? ORDER BY id DESC LIMIT 40').all(number) as Row[]).map(mapEvent);
+  const events = (await dbQuery<Row>('SELECT * FROM events WHERE occurrence_number = ? ORDER BY id DESC LIMIT 40', [number])).map(mapEvent);
   return {
     occurrence,
     active: Number(currentRow.snapshot_id) === requested.id,
@@ -514,7 +509,7 @@ export interface EventQuery {
   severity?: string;
 }
 
-export function getEvents(query: EventQuery = {}): EventsResponse {
+export async function getEvents(query: EventQuery = {}): Promise<EventsResponse> {
   const category = query.category && EVENT_CATEGORIES[query.category] ? query.category : 'all';
   const types = EVENT_CATEGORIES[category];
   const limit = Math.min(200, Math.max(1, Math.round(query.limit ?? 40)));
@@ -529,7 +524,7 @@ export function getEvents(query: EventQuery = {}): EventsResponse {
     params.push(query.severity);
   }
   const baseWhere = clauses.length ? clauses.join(' AND ') : '1=1';
-  const total = Number((db.prepare(`SELECT COUNT(*) AS n FROM events WHERE ${baseWhere}`).get(...params) as Row).n);
+  const total = Number((await dbGet<Row>(`SELECT COUNT(*) AS n FROM events WHERE ${baseWhere}`, params))?.n ?? 0);
 
   const pageClauses = [...clauses];
   const pageParams = [...params];
@@ -538,17 +533,17 @@ export function getEvents(query: EventQuery = {}): EventsResponse {
     pageParams.push(query.beforeId);
   }
   const pageWhere = pageClauses.length ? pageClauses.join(' AND ') : '1=1';
-  const rows = db.prepare(`SELECT * FROM events WHERE ${pageWhere} ORDER BY id DESC LIMIT ?`).all(...pageParams, limit + 1) as Row[];
+  const rows = await dbQuery<Row>(`SELECT * FROM events WHERE ${pageWhere} ORDER BY id DESC LIMIT ?`, [...pageParams, limit + 1]);
   const hasMore = rows.length > limit;
   const items = rows.slice(0, limit).map(mapEvent);
 
-  const sevRows = db.prepare(`SELECT severity, COUNT(*) AS n FROM events WHERE ${baseWhere} GROUP BY severity`).all(...params) as Row[];
+  const sevRows = await dbQuery<Row>(`SELECT severity, COUNT(*) AS n FROM events WHERE ${baseWhere} GROUP BY severity`, params);
   const counts = { positive: 0, negative: 0, neutral: 0, info: 0 };
   for (const row of sevRows) {
     if (row.severity in counts) counts[row.severity as keyof typeof counts] = Number(row.n);
   }
 
-  const typeRows = db.prepare('SELECT type, COUNT(*) AS n FROM events GROUP BY type').all() as Row[];
+  const typeRows = await dbQuery<Row>('SELECT type, COUNT(*) AS n FROM events GROUP BY type');
   const typeCounts = new Map(typeRows.map((r) => [String(r.type), Number(r.n)]));
   const categories: Record<string, number> = {};
   for (const [key, list] of Object.entries(EVENT_CATEGORIES)) {
@@ -634,10 +629,10 @@ function buildRegionDiff(level: 'municipality' | 'neighborhood', beforeRows: Reg
   return out.sort((a, b) => (Math.abs(b.delta?.affected ?? 0) - Math.abs(a.delta?.affected ?? 0)) || (Math.abs(b.delta?.occurrences ?? 0) - Math.abs(a.delta?.occurrences ?? 0)) || a.name.localeCompare(b.name));
 }
 
-export function getDiff(fromId?: number | null, toId?: number | null): DiffResponse {
-  const to = toId ? getSnapshot(toId) : getLatestSnapshot();
+export async function getDiff(fromId?: number | null, toId?: number | null): Promise<DiffResponse> {
+  const to = toId ? await getSnapshot(toId) : await getLatestSnapshot();
   if (!to) throw new ApiError(404, 'Ainda não há coletas.');
-  const from = fromId ? getSnapshot(fromId) : getPreviousSnapshot(to.id);
+  const from = fromId ? await getSnapshot(fromId) : await getPreviousSnapshot(to.id);
   if (!from) throw new ApiError(400, 'É necessário pelo menos duas coletas para comparar. A primeira coleta é a linha de base.');
   if (from.id === to.id) throw new ApiError(400, 'Escolha duas coletas diferentes para comparar.');
   if (from.id > to.id) throw new ApiError(400, 'A coleta inicial deve ser anterior à coleta final.');
@@ -650,11 +645,11 @@ export function getDiff(fromId?: number | null, toId?: number | null): DiffRespo
     makeMetric('chi', 'Índice CHI', 'CHI', from.chi, to.chi, false),
   ];
 
-  const municipalities = buildRegionDiff('municipality', getRegionRows(from.id, 'municipality'), getRegionRows(to.id, 'municipality'));
-  const neighborhoods = buildRegionDiff('neighborhood', getRegionRows(from.id, 'neighborhood'), getRegionRows(to.id, 'neighborhood'));
+  const municipalities = buildRegionDiff('municipality', await getRegionRows(from.id, 'municipality'), await getRegionRows(to.id, 'municipality'));
+  const neighborhoods = buildRegionDiff('neighborhood', await getRegionRows(from.id, 'neighborhood'), await getRegionRows(to.id, 'neighborhood'));
 
-  const prevOcc = getOccurrencesForSnapshot(from.id);
-  const curOcc = getOccurrencesForSnapshot(to.id);
+  const prevOcc = await getOccurrencesForSnapshot(from.id);
+  const curOcc = await getOccurrencesForSnapshot(to.id);
   const prevMap = new Map(prevOcc.map((o) => [o.number, o]));
   const curMap = new Map(curOcc.map((o) => [o.number, o]));
   const fresh = curOcc.filter((o) => !prevMap.has(o.number)).sort((a, b) => b.affected - a.affected || a.number.localeCompare(b.number));
@@ -680,7 +675,7 @@ export function getDiff(fromId?: number | null, toId?: number | null): DiffRespo
   const toneRank = { negative: 0, mixed: 1, positive: 2, neutral: 3 } as const;
   changed.sort((a, b) => toneRank[a.tone] - toneRank[b.tone] || Math.abs(b.current.affected - b.previous.affected) - Math.abs(a.current.affected - a.previous.affected) || a.number.localeCompare(b.number));
 
-  const events = (db.prepare('SELECT * FROM events WHERE snapshot_id > ? AND snapshot_id <= ? ORDER BY id DESC LIMIT 150').all(from.id, to.id) as Row[]).map(mapEvent);
+  const events = (await dbQuery<Row>('SELECT * FROM events WHERE snapshot_id > ? AND snapshot_id <= ? ORDER BY id DESC LIMIT 150', [from.id, to.id])).map(mapEvent);
 
   return {
     from,
@@ -707,13 +702,13 @@ export function getDiff(fromId?: number | null, toId?: number | null): DiffRespo
 // Sistema
 // ---------------------------------------------------------------------------
 
-export function getSystemInfo(): SystemResponse {
-  const latest = getLatestSnapshot();
-  const first = getFirstSnapshot();
+export async function getSystemInfo(): Promise<SystemResponse> {
+  const latest = await getLatestSnapshot();
+  const first = await getFirstSnapshot();
   const geo = getGeoIndex();
-  const thresholds = getThresholds();
-  const runRows = db.prepare("SELECT * FROM collection_runs WHERE status != 'running' ORDER BY id DESC LIMIT 15").all() as Row[];
-  const lastSuccess = db.prepare("SELECT * FROM collection_runs WHERE status = 'success' ORDER BY id DESC LIMIT 1").get() as Row | undefined;
+  const thresholds = await getThresholds();
+  const runRows = await dbQuery<Row>("SELECT * FROM collection_runs WHERE status != 'running' ORDER BY id DESC LIMIT 15");
+  const lastSuccess = await dbGet<Row>("SELECT * FROM collection_runs WHERE status = 'success' ORDER BY id DESC LIMIT 1");
   let meta: { sources?: Array<Record<string, any>> } = {};
   try {
     meta = lastSuccess?.meta ? JSON.parse(String(lastSuccess.meta)) : {};
@@ -722,10 +717,12 @@ export function getSystemInfo(): SystemResponse {
   }
   const metaByKey = new Map((meta.sources ?? []).map((s) => [String(s.key), s]));
 
+  const latestMunCount = latest ? Number((await dbGet<Row>('SELECT COUNT(*) AS n FROM municipalities WHERE snapshot_id = ?', [latest.id]))?.n ?? 0) : null;
+  const latestNeiCount = latest ? Number((await dbGet<Row>('SELECT COUNT(*) AS n FROM neighborhoods WHERE snapshot_id = ?', [latest.id]))?.n ?? 0) : null;
   const sourceDefs: Array<{ key: string; label: string; path: string; description: string; records: number | null; updatedAt: string | null }> = [
     { key: 'state', label: 'Totalizador do estado', path: LIGHT_PATHS.state, description: 'Visão agregada da concessão no Rio de Janeiro.', records: 1, updatedAt: latest?.stateUpdatedAt ?? null },
-    { key: 'municipalities', label: 'Ocorrências por município', path: LIGHT_PATHS.municipalities, description: 'Totais e ocorrências detalhadas por município.', records: latest ? Number((db.prepare('SELECT COUNT(*) AS n FROM municipalities WHERE snapshot_id = ?').get(latest.id) as Row).n) : null, updatedAt: latest?.municipalitiesUpdatedAt ?? null },
-    { key: 'neighborhoods', label: 'Ocorrências por bairro', path: LIGHT_PATHS.neighborhoods, description: 'Totais e ocorrências por bairro.', records: latest ? Number((db.prepare('SELECT COUNT(*) AS n FROM neighborhoods WHERE snapshot_id = ?').get(latest.id) as Row).n) : null, updatedAt: latest?.neighborhoodsUpdatedAt ?? null },
+    { key: 'municipalities', label: 'Ocorrências por município', path: LIGHT_PATHS.municipalities, description: 'Totais e ocorrências detalhadas por município.', records: latestMunCount, updatedAt: latest?.municipalitiesUpdatedAt ?? null },
+    { key: 'neighborhoods', label: 'Ocorrências por bairro', path: LIGHT_PATHS.neighborhoods, description: 'Totais e ocorrências por bairro.', records: latestNeiCount, updatedAt: latest?.neighborhoodsUpdatedAt ?? null },
   ];
 
   const sources: SystemResponse['sources'] = sourceDefs.map((def) => {
@@ -760,16 +757,9 @@ export function getSystemInfo(): SystemResponse {
     records: geo.featureCount,
   });
 
-  let dbSizeBytes = 0;
-  for (const suffix of ['', '-wal']) {
-    try {
-      dbSizeBytes += fs.statSync(DB_PATH + suffix).size;
-    } catch {
-      /* arquivo pode não existir */
-    }
-  }
+  const database = await getDatabaseInfo();
 
-  const count = (sql: string, ...params: Array<string | number>): number => Number((db.prepare(sql).get(...params) as Row).n);
+  const count = async (sql: string, ...params: Array<string | number>): Promise<number> => Number((await dbGet<Row>(sql, params))?.n ?? 0);
   const latestId = latest?.id ?? -1;
 
   return {
@@ -777,16 +767,16 @@ export function getSystemInfo(): SystemResponse {
     latest,
     first,
     counts: {
-      snapshots: count('SELECT COUNT(*) AS n FROM snapshots'),
-      occurrenceRows: count('SELECT COUNT(*) AS n FROM occurrences'),
-      events: count('SELECT COUNT(*) AS n FROM events'),
-      positiveEvents: count("SELECT COUNT(*) AS n FROM events WHERE severity = 'positive'"),
-      negativeEvents: count("SELECT COUNT(*) AS n FROM events WHERE severity = 'negative'"),
-      municipalities: count('SELECT COUNT(*) AS n FROM municipalities WHERE snapshot_id = ?', latestId),
-      neighborhoods: count('SELECT COUNT(*) AS n FROM neighborhoods WHERE snapshot_id = ?', latestId),
+      snapshots: await count('SELECT COUNT(*) AS n FROM snapshots'),
+      occurrenceRows: await count('SELECT COUNT(*) AS n FROM occurrences'),
+      events: await count('SELECT COUNT(*) AS n FROM events'),
+      positiveEvents: await count("SELECT COUNT(*) AS n FROM events WHERE severity = 'positive'"),
+      negativeEvents: await count("SELECT COUNT(*) AS n FROM events WHERE severity = 'negative'"),
+      municipalities: await count('SELECT COUNT(*) AS n FROM municipalities WHERE snapshot_id = ?', latestId),
+      neighborhoods: await count('SELECT COUNT(*) AS n FROM neighborhoods WHERE snapshot_id = ?', latestId),
       geoPolygons: geo.polygons,
     },
-    database: { path: DB_PATH, sizeBytes: dbSizeBytes },
+    database,
     sources,
     runs: runRows.map((row) => ({
       id: Number(row.id),
@@ -798,15 +788,15 @@ export function getSystemInfo(): SystemResponse {
       error: row.error ?? null,
       trigger: String(row.trigger ?? 'auto'),
     })),
-    coverage: getGeoStats(),
+    coverage: await getGeoStats(),
     thresholds,
     intervalSeconds: getCollectorState().intervalSeconds,
   };
 }
 
 /** Lista enxuta de coletas para seletores de comparação e viagem no tempo. */
-export function getSnapshotOptions(limit = 300): Array<Pick<Snapshot, 'id' | 'collectedAt' | 'sourceUpdatedAt' | 'customersAffected' | 'occurrencesCount' | 'teamsCount' | 'chi' | 'pctWithPower' | 'durationMs'>> {
-  return listSnapshots(limit).map((s) => ({
+export async function getSnapshotOptions(limit = 300): Promise<Array<Pick<Snapshot, 'id' | 'collectedAt' | 'sourceUpdatedAt' | 'customersAffected' | 'occurrencesCount' | 'teamsCount' | 'chi' | 'pctWithPower' | 'durationMs'>>> {
+  return (await listSnapshots(limit)).map((s) => ({
     id: s.id,
     collectedAt: s.collectedAt,
     sourceUpdatedAt: s.sourceUpdatedAt,

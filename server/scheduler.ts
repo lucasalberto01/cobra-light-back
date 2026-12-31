@@ -1,6 +1,7 @@
-import { db, getSetting, setSetting } from './db';
+import { dbGet, getSetting, setSetting } from './db';
 import { collectOnce, getIntervalSeconds, type CollectResult } from './collector';
 import { publish } from './bus';
+import { invalidateCache } from './cache';
 import type { CollectorState } from '../shared/types';
 
 interface MutableCollectorState extends CollectorState {
@@ -11,7 +12,7 @@ const state: MutableCollectorState = {
   enabled: false,
   running: false,
   online: false,
-  intervalSeconds: getIntervalSeconds(),
+  intervalSeconds: Math.max(15, Number(process.env.COLLECT_INTERVAL_SECONDS ?? 60)),
   lastStartedAt: null,
   lastFinishedAt: null,
   nextRunAt: null,
@@ -28,17 +29,25 @@ let active: Promise<CollectResult | null> | null = null;
 let lastTriggerAt = 0;
 const MANUAL_COOLDOWN_MS = 8000;
 
-function hydrate(): void {
-  const last = db.prepare('SELECT * FROM collection_runs WHERE status != ? ORDER BY id DESC LIMIT 1').get('running') as Record<string, any> | undefined;
+async function hydrate(): Promise<void> {
+  const last = await dbGet<Record<string, any>>("SELECT * FROM collection_runs WHERE status != ? ORDER BY id DESC LIMIT 1", ['running']);
   if (!last) return;
   state.lastStartedAt = last.started_at ?? null;
   state.lastFinishedAt = last.finished_at ?? null;
   state.lastStatus = last.status === 'success' ? 'success' : 'error';
   state.lastError = last.error ?? null;
-  state.totalRuns = Number((db.prepare('SELECT COUNT(*) AS n FROM collection_runs WHERE status != ?').get('running') as { n: number }).n);
-  state.errorRuns = Number((db.prepare("SELECT COUNT(*) AS n FROM collection_runs WHERE status = 'error'").get() as { n: number }).n);
-  const avg = db.prepare("SELECT AVG(duration_ms) AS v FROM collection_runs WHERE status = 'success'").get() as { v: number | null };
-  state.avgDurationMs = Math.round(Number(avg.v ?? 0));
+  const totals = await dbGet<{ total: string | number; errors: string | number; avg: string | number | null }>(
+    "SELECT COUNT(*) FILTER (WHERE status != 'running') AS total, COUNT(*) FILTER (WHERE status = 'error') AS errors, AVG(duration_ms) FILTER (WHERE status = 'success') AS avg FROM collection_runs",
+  ).catch(async () => {
+    // Fallback portátil (SQLite não suporta FILTER em versões antigas).
+    const total = await dbGet<{ n: string | number }>("SELECT COUNT(*) AS n FROM collection_runs WHERE status != 'running'");
+    const errors = await dbGet<{ n: string | number }>("SELECT COUNT(*) AS n FROM collection_runs WHERE status = 'error'");
+    const avg = await dbGet<{ v: string | number | null }>("SELECT AVG(duration_ms) AS v FROM collection_runs WHERE status = 'success'");
+    return { total: total?.n ?? 0, errors: errors?.n ?? 0, avg: avg?.v ?? 0 };
+  });
+  state.totalRuns = Number(totals?.total ?? 0);
+  state.errorRuns = Number(totals?.errors ?? 0);
+  state.avgDurationMs = Math.round(Number(totals?.avg ?? 0));
   state.booted = true;
 }
 
@@ -72,11 +81,12 @@ async function runNow(trigger: 'auto' | 'manual' | 'startup'): Promise<CollectRe
   state.lastError = null;
 
   active = collectOnce(trigger)
-    .then((result) => {
+    .then(async (result) => {
       state.lastStatus = 'success';
       state.lastError = null;
       state.totalRuns += 1;
       state.avgDurationMs = Math.round((state.avgDurationMs * Math.max(0, state.totalRuns - 1) + result.durationMs) / state.totalRuns);
+      await invalidateCache();
       publish('snapshot', { id: result.snapshot.id, collectedAt: result.snapshot.collectedAt, events: result.events, first: result.first });
       return result;
     })
@@ -100,14 +110,14 @@ async function runNow(trigger: 'auto' | 'manual' | 'startup'): Promise<CollectRe
   return active;
 }
 
-export function startScheduler(): void {
+export async function startScheduler(): Promise<void> {
   if (state.enabled) return;
   state.enabled = true;
-  state.intervalSeconds = getIntervalSeconds();
+  state.intervalSeconds = await getIntervalSeconds();
   state.lastStatus = 'never';
   state.totalRuns = 0;
   state.errorRuns = 0;
-  hydrate();
+  await hydrate();
   void runNow('startup');
 }
 
@@ -131,9 +141,9 @@ export function triggerManual(): ManualTriggerResult {
   return { started: true, result: runNow('manual') };
 }
 
-export function updateInterval(seconds: number): void {
+export async function updateInterval(seconds: number): Promise<void> {
   state.intervalSeconds = seconds;
-  setSetting('collect_interval_seconds', seconds);
+  await setSetting('collect_interval_seconds', seconds);
   if (state.enabled && !active) scheduleNext();
 }
 
@@ -153,8 +163,4 @@ export function getCollectorState(): CollectorState {
     errorRuns: state.errorRuns,
     avgDurationMs: state.avgDurationMs,
   };
-}
-
-export function getStoredInterval(): number {
-  return getSetting('collect_interval_seconds', getIntervalSeconds());
 }

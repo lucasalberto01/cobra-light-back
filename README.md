@@ -4,7 +4,7 @@ API, coletor automático e motor de histórico/diff do **Cobra Light**, o centro
 
 Este repositório é **somente backend**. O dashboard fica no repositório separado `cobra-light-front`, que consome esta API por HTTP/SSE.
 
-- **Stack:** Node.js 22.5+ (recomendado 24), TypeScript, Express 5, `node:sqlite`, SSE.
+- **Stack:** Node.js 22.5+ (recomendado 24), TypeScript, Express 5, PostgreSQL (produção) / SQLite (fallback local), Redis (cache opcional), SSE.
 - **Fontes:** APIs públicas do [Mapa de Ocorrências da Light](https://mapa-ocorrencias.light.com.br/) (REN 1137) + GeoJSON oficial de bairros.
 - **Testes:** Vitest — 6 arquivos, 44 testes.
 - **Acesso:** leitura pública; coletas manuais e alterações de configuração exigem `ADMIN_TOKEN` (veja [Configurações](#configurações)).
@@ -38,7 +38,8 @@ npm run dev          # desenvolvimento: tsx watch server/index.ts
 
 - API: <http://localhost:8787>
 - Health check: <http://localhost:8787/api/health>
-- Na primeira execução o schema SQLite é criado em `data/cobra-light.db` e a primeira coleta é disparada imediatamente.
+- Sem `DATABASE_URL`, o schema SQLite é criado em `data/cobra-light.db`. Com `DATABASE_URL`, as tabelas são criadas automaticamente no PostgreSQL (schema `public`, ou `PG_SCHEMA` se definido). A primeira coleta é disparada imediatamente.
+- Com `REDIS_URL`, as leituras mais pesadas ficam em cache por `CACHE_TTL_SECONDS` (padrão 20s) e o cache é invalidado automaticamente a cada nova coleta. Sem Redis, a API funciona igual, sem cache.
 - Em produção local:
 
 ```bash
@@ -58,7 +59,11 @@ Copie `.env.example` para `.env` se necessário. O arquivo é lido por `server/e
 | `HOST` | `0.0.0.0` | Interface de bind |
 | `COLLECT_INTERVAL_SECONDS` | `60` | Intervalo inicial da coleta automática (15–3600s); ajustável pela tela Sistema |
 | `DISABLE_COLLECTOR` | `0` | `1` desliga o coletor embutido (use `npm run collect` em outro processo/cron) |
-| `DATABASE_PATH` | `./data/cobra-light.db` | Caminho do arquivo SQLite |
+| `DATABASE_URL` | vazio | Connection string do PostgreSQL (ex.: `postgresql://usuario:senha@host:porta/banco`). Quando definida, o PostgreSQL substitui o SQLite. O addon do CobraPloy não usa SSL; defina `DATABASE_SSL=1` se o seu provedor exigir |
+| `PG_SCHEMA` | `public` | Schema PostgreSQL alternativo (útil para testes isolados) |
+| `REDIS_URL` | vazio | Connection string do Redis (ex.: `redis://...`). Habilita cache das leituras; opcional |
+| `CACHE_TTL_SECONDS` | `20` | Validade das respostas em cache no Redis |
+| `DATABASE_PATH` | `./data/cobra-light.db` | Caminho do arquivo SQLite (usado apenas quando `DATABASE_URL` não está definido) |
 | `CORS_ORIGINS` | `*` | Origens do frontend permitidas, separadas por vírgula. Em produção use a URL exata do frontend |
 | `LIGHT_BASE_URL` | `https://mapa-ocorrencias.light.com.br` | Base das fontes oficiais |
 | `ADMIN_TOKEN` | vazio | Token das ações administrativas (`POST /api/collect` e `PUT /api/settings`). **Obrigatório em produção pública.** Sem ele, apenas requisições locais (loopback) podem administrar. Aceito em `Authorization: Bearer <token>` ou `X-Admin-Token` |
@@ -207,7 +212,7 @@ npm run verify       # typecheck + testes + build de produção
 | `tests/analytics.test.ts` | Integração | SQLite temporário semeado com 3 coletas: séries e downsample, overview, regiões e detalhe, diff entre coletas, filtros/paginação/ordenação de ocorrências, histórico individual, paginação por cursor de eventos, contagens do sistema e opções de snapshot |
 | `tests/auth.test.ts` | Unidade | Comparação de tokens em tempo constante, extração de `Authorization`/`X-Admin-Token`, bloqueio remoto sem `ADMIN_TOKEN` (somente loopback) e exigência do token correto quando configurado |
 
-O teste de integração define `DATABASE_PATH` para um diretório temporário **antes** de importar o módulo de banco; o banco de desenvolvimento nunca é tocado. Cada arquivo roda em um worker isolado do Vitest. Não há Selenium, Playwright, Puppeteer ou automação de navegador.
+O teste de integração define `DATABASE_PATH` para um diretório temporário **antes** de importar o módulo de banco; o banco de desenvolvimento nunca é tocado. Com `DATABASE_URL` + `PG_SCHEMA` definidos, a mesma suíte roda contra um schema PostgreSQL isolado (o schema precisa estar limpo). Cada arquivo roda em um worker isolado do Vitest. Não há Selenium, Playwright, Puppeteer ou automação de navegador.
 
 ---
 
@@ -230,24 +235,22 @@ COLLECT_INTERVAL_SECONDS=60
 DISABLE_COLLECTOR=0
 # Gere um valor aleatório: node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"
 ADMIN_TOKEN=COLE-UM-TOKEN-LONGO-E-ALEATORIO
+# Credenciais dos addons do CobraPloy (cole os valores reais; nunca versione)
+DATABASE_URL=postgresql://USUARIO:SENHA@HOST:PORTA/BANCO
+REDIS_URL=redis://USUARIO:SENHA@HOST:PORTA/0
 ```
 
 O dashboard é público e somente leitura. Sem `ADMIN_TOKEN`, apenas requisições loopback (desenvolvimento local) conseguem chamar `POST /api/collect` e `PUT /api/settings` — em produção esses endpoints ficam bloqueados com `401`. No frontend, o token é informado na tela **Fontes e coleta** e fica apenas no `sessionStorage` da aba.
 
 5. No frontend, defina `VITE_API_URL=https://URL-DESTE-BACKEND` antes do build.
 
-### ⚠️ Persistência no CobraPloy
+### Persistência no CobraPloy
 
-Hoje o backend usa **SQLite local** (`DATABASE_PATH`, padrão `./data/cobra-light.db`). Em serviços Git do CobraPloy o filesystem do container é efêmero: **a cada novo deploy ou reinício do pod o histórico começa vazio** (o arquivo local `data/cobra-light.db` não é versionado).
+Com `DATABASE_URL` definida, o histórico fica no **PostgreSQL** (addon do projeto) e sobrevive a deploys e reinícios do container. As tabelas são criadas automaticamente na primeira inicialização (`snapshots`, `municipalities`, `neighborhoods`, `occurrences`, `events`, `collection_runs`, `settings`, `geo_meta`). O `REDIS_URL` habilita o cache das leituras, invalidado a cada nova coleta.
 
-O projeto **light** no CobraPloy já possui addons de **PostgreSQL** e **Redis** rodando, mas este backend ainda **não está conectado a eles**. Para produção de longo prazo, o próximo passo é migrar a camada de persistência (`server/db.ts`, `repo.ts`, `analytics.ts`, `collector.ts`, `scheduler.ts`) para PostgreSQL e usar o Redis para cache/locks, configurando as credenciais do addon nas variáveis de ambiente do serviço. Enquanto isso não for feito, use o backend no CobraPloy apenas como demonstração ou com intervalo maior, ciente de que o histórico reinicia a cada deploy.
-
-### Migrar para PostgreSQL (próximo passo sugerido)
-
-- Trocar `node:sqlite` por `pg` (Pool) e tornar as funções de `repo.ts`/`analytics.ts` assíncronas.
-- Criar as tabelas equivalentes (`snapshots`, `municipalities`, `neighborhoods`, `occurrences`, `events`, `collection_runs`, `settings`) com migrações SQL.
-- Ler as credenciais do addon PostgreSQL do projeto (`DATABASE_URL` ou `DB_*`) e opcionalmente usar Redis para cache de consultas e lock do coletor.
-- Rodar a suíte Vitest contra um banco de teste (PostgreSQL ou adapter em memória).
+- Sem `DATABASE_URL`, o backend usa SQLite local (`data/cobra-light.db`). Em serviço Git do CobraPloy o filesystem é efêmero, então esse modo serve apenas para demonstração.
+- O volume de dados em PostgreSQL é grande a ~40 MB/hora com coletas de 60s (principalmente ocorrências por snapshot); para uso prolongado, aumente o intervalo na tela Sistema ou configure retenção no banco.
+- Os testes Vitest usam SQLite temporário por padrão. Para rodar contra PostgreSQL: defina `DATABASE_URL` e `PG_SCHEMA` (ex.: `cobra_light_test`) antes de `npm test`; o schema precisa estar limpo.
 
 ---
 
@@ -265,7 +268,9 @@ cobra-light-back/
 │   ├── diff.ts           # motor de eventos entre coletas
 │   ├── analytics.ts      # overview, séries, regiões, ocorrências, diff, eventos, sistema
 │   ├── repo.ts           # mapeamento SQL → objetos de domínio
-│   ├── db.ts             # conexão SQLite, schema, migrações e settings
+│   ├── db.ts             # PostgreSQL (DATABASE_URL) ou SQLite (fallback), schema e settings
+│   ├── cache.ts          # cache opcional em Redis (REDIS_URL)
+│   ├── auth.ts           # token administrativo das rotas de escrita
 │   ├── geo-index.ts      # índice de chaves de polígonos do GeoJSON normalizado
 │   ├── bus.ts            # barramento interno para SSE
 │   └── errors.ts

@@ -13,7 +13,9 @@ import type { EventItem, Occurrence } from '../shared/types';
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cobra-light-analytics-'));
 process.env.DATABASE_PATH = path.join(tmpDir, 'analytics-test.db');
 
-let db: (typeof import('../server/db'))['db'];
+let dbRun: typeof import('../server/db')['dbRun'];
+let dbQuery: typeof import('../server/db')['dbQuery'];
+let closeDatabase: typeof import('../server/db')['closeDatabase'];
 let analytics: typeof import('../server/analytics');
 let ApiError: typeof import('../server/errors').ApiError;
 
@@ -22,35 +24,29 @@ const T1 = '2026-12-31T17:00:00.000Z';
 const T2 = '2026-12-31T17:30:00.000Z';
 const T3 = '2026-12-31T17:45:00.000Z';
 
-function seed() {
-  const insSnapshot = db.prepare(`
-    INSERT INTO snapshots (
+async function seed() {
+  const insSnapshot = `INSERT INTO snapshots (
       id, collected_at, source_updated_at, state_updated_at, municipalities_updated_at, neighborhoods_updated_at,
       customers_affected, customers_total, pct_with_power, occurrences_count, teams_count, chi, duration_hours, status, duration_ms
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  insSnapshot.run(1, T1, SRC1, SRC1, SRC1, SRC1, 100, 10_000, 99.0, 4, 5, 100.5, 24, 'Normal', 250);
-  insSnapshot.run(2, T2, '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', 60, 10_000, 99.4, 4, 4, 80.25, 20, 'Normal', 300);
-  insSnapshot.run(3, T3, '2026-12-31T17:40:00.000Z', '2026-12-31T17:40:00.000Z', '2026-12-31T17:40:00.000Z', '2026-12-31T17:40:00.000Z', 60, 10_000, 99.4, 4, 4, 80.25, 20, 'Normal', 180);
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  await dbRun(insSnapshot, [1, T1, SRC1, SRC1, SRC1, SRC1, 100, 10_000, 99.0, 4, 5, 100.5, 24, 'Normal', 250]);
+  await dbRun(insSnapshot, [2, T2, '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', '2026-12-31T17:25:00.000Z', 60, 10_000, 99.4, 4, 4, 80.25, 20, 'Normal', 300]);
+  await dbRun(insSnapshot, [3, T3, '2026-12-31T17:40:00.000Z', '2026-12-31T17:40:00.000Z', '2026-12-31T17:40:00.000Z', '2026-12-31T17:40:00.000Z', 60, 10_000, 99.4, 4, 4, 80.25, 20, 'Normal', 180]);
 
-  const insMun = db.prepare(`
-    INSERT INTO municipalities (
+  const insMun = `INSERT INTO municipalities (
       snapshot_id, municipality_key, municipality, occurrences, affected, clients, pct_with_power, chi, duration_hours, teams, status, source_updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  insMun.run(1, 'RIO DE JANEIRO', 'RIO DE JANEIRO', 3, 80, 9000, 99.2, 80, 12, 4, 'Normal', SRC1);
-  insMun.run(1, 'NITEROI', 'NITERÓI', 1, 20, 1000, 98.0, 20.5, 12, 1, 'Normal', SRC1);
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  await dbRun(insMun, [1, 'RIO DE JANEIRO', 'RIO DE JANEIRO', 3, 80, 9000, 99.2, 80, 12, 4, 'Normal', SRC1]);
+  await dbRun(insMun, [1, 'NITEROI', 'NITERÓI', 1, 20, 1000, 98.0, 20.5, 12, 1, 'Normal', SRC1]);
   for (const snap of [2, 3]) {
-    insMun.run(snap, 'RIO DE JANEIRO', 'RIO DE JANEIRO', 4, 60, 9000, 99.33, 80.25, 10, 4, 'Normal', '2026-12-31T17:25:00.000Z');
-    insMun.run(snap, 'NITEROI', 'NITERÓI', 0, 0, 1000, 100, 0, 0, 0, 'Normal', '2026-12-31T17:25:00.000Z');
+    await dbRun(insMun, [snap, 'RIO DE JANEIRO', 'RIO DE JANEIRO', 4, 60, 9000, 99.33, 80.25, 10, 4, 'Normal', '2026-12-31T17:25:00.000Z']);
+    await dbRun(insMun, [snap, 'NITEROI', 'NITERÓI', 0, 0, 1000, 100, 0, 0, 0, 'Normal', '2026-12-31T17:25:00.000Z']);
   }
 
-  const insNei = db.prepare(`
-    INSERT INTO neighborhoods (
+  const insNei = `INSERT INTO neighborhoods (
       snapshot_id, region_key, geo_key, municipality_key, municipality, neighborhood, occurrences, affected, clients,
       pct_impacted, pct_with_power, chi, duration_hours, teams, status, source_updated_at, matched
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
   const baseNei: Array<[string, string, string, string, string, number, number, number, number, number, number, number, number, number]> = [
     // key, geoKey, munKey, municipality, neighborhood, occ, affected, clients, pctImpacted, pctPower, chi, duration, teams, matched
     ['RIO DE JANEIRO|COPACABANA', 'RIO DE JANEIRO|COPACABANA', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'COPACABANA', 2, 40, 5000, 0.8, 99.2, 40, 12, 2, 1],
@@ -59,7 +55,7 @@ function seed() {
     ['NITEROI|CENTRO', 'NITEROI|CENTRO', 'NITEROI', 'NITERÓI', 'CENTRO', 0, 20, 1000, 2.0, 98.0, 20.5, 12, 1, 1],
   ];
   for (const row of baseNei) {
-    insNei.run(1, ...row.slice(0, 13), 'Normal', SRC1, row[13]);
+    await dbRun(insNei, [1, ...row.slice(0, 13), 'Normal', SRC1, row[13]]);
   }
   const targetNei: Array<[string, string, string, string, string, number, number, number, number, number, number, number, number, number]> = [
     ['RIO DE JANEIRO|COPACABANA', 'RIO DE JANEIRO|COPACABANA', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'COPACABANA', 1, 10, 5000, 0.2, 99.4, 10, 10, 1, 1],
@@ -67,59 +63,61 @@ function seed() {
     ['RIO DE JANEIRO|TIJUCA', 'RIO DE JANEIRO|TIJUCA', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'TIJUCA', 1, 15, 2000, 0.75, 99.4, 25.25, 10, 1, 1],
   ];
   for (const snap of [2, 3]) {
-    for (const row of targetNei) insNei.run(snap, ...row.slice(0, 13), 'Normal', '2026-12-31T17:25:00.000Z', row[13]);
+    for (const row of targetNei) await dbRun(insNei, [snap, ...row.slice(0, 13), 'Normal', '2026-12-31T17:25:00.000Z', row[13]]);
   }
 
-  const insOcc = db.prepare(`
-    INSERT INTO occurrences (
+  const insOcc = `INSERT INTO occurrences (
       snapshot_id, number, municipality_key, municipality, neighborhood_key, neighborhood, type, situation,
       affected, reported_at, duration_hours, chi, teams_count, teams_json, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  insOcc.run(1, '1001', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'RIO DE JANEIRO|COPACABANA', 'COPACABANA', 'NAO PROGRAMADA', 'EM PREPARACAO', 30, '2026-12-31T16:00:00.000Z', 1.0, 30, 0, '[]', 'Normal');
-  insOcc.run(1, '1002', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'RIO DE JANEIRO|GAVEA', 'GAVEA', 'NAO PROGRAMADA', 'EM PREPARACAO', 20, '2026-12-31T16:10:00.000Z', 0.8, 16, 1, '["T2"]', 'Normal');
-  insOcc.run(1, '1003', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'RIO DE JANEIRO|TIJUCA', 'TIJUCA', 'NAO PROGRAMADA', 'EM EXECUCAO', 20, '2026-12-31T16:20:00.000Z', 2.0, 40, 1, '["T3"]', 'Normal');
-  insOcc.run(1, '1004', 'NITEROI', 'NITERÓI', 'NITEROI|CENTRO', 'CENTRO', 'NAO PROGRAMADA', 'EM PREPARACAO', 20, '2026-12-31T16:30:00.000Z', 0.5, 10, 1, '["T4"]', 'Normal');
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  await dbRun(insOcc, [1, '1001', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'RIO DE JANEIRO|COPACABANA', 'COPACABANA', 'NAO PROGRAMADA', 'EM PREPARACAO', 30, '2026-12-31T16:00:00.000Z', 1.0, 30, 0, '[]', 'Normal']);
+  await dbRun(insOcc, [1, '1002', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'RIO DE JANEIRO|GAVEA', 'GAVEA', 'NAO PROGRAMADA', 'EM PREPARACAO', 20, '2026-12-31T16:10:00.000Z', 0.8, 16, 1, '["T2"]', 'Normal']);
+  await dbRun(insOcc, [1, '1003', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'RIO DE JANEIRO|TIJUCA', 'TIJUCA', 'NAO PROGRAMADA', 'EM EXECUCAO', 20, '2026-12-31T16:20:00.000Z', 2.0, 40, 1, '["T3"]', 'Normal']);
+  await dbRun(insOcc, [1, '1004', 'NITEROI', 'NITERÓI', 'NITEROI|CENTRO', 'CENTRO', 'NAO PROGRAMADA', 'EM PREPARACAO', 20, '2026-12-31T16:30:00.000Z', 0.5, 10, 1, '["T4"]', 'Normal']);
 
   for (const snap of [2, 3]) {
-    insOcc.run(snap, '1001', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'RIO DE JANEIRO|COPACABANA', 'COPACABANA', 'NAO PROGRAMADA', 'EM DESLOCAMENTO', 10, '2026-12-31T16:00:00.000Z', 1.5, 15, 1, '["T1"]', 'Normal');
-    insOcc.run(snap, '1002', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'RIO DE JANEIRO|GAVEA', 'GAVEA', 'NAO PROGRAMADA', 'EM PREPARACAO', 25, '2026-12-31T16:10:00.000Z', 1.2, 30, 2, '["T2","T5"]', 'Normal');
-    insOcc.run(snap, '1003', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'RIO DE JANEIRO|TIJUCA', 'TIJUCA', 'NAO PROGRAMADA', 'EM EXECUCAO', 15, '2026-12-31T16:20:00.000Z', 2.5, 37.5, 1, '["T3"]', 'Normal');
-    insOcc.run(snap, '1005', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'RIO DE JANEIRO|GAVEA', 'GAVEA', 'NAO PROGRAMADA', 'EM PREPARACAO', 10, '2026-12-31T16:30:00.000Z', 0.1, 1, 0, '[]', 'Normal');
+    await dbRun(insOcc, [snap, '1001', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'RIO DE JANEIRO|COPACABANA', 'COPACABANA', 'NAO PROGRAMADA', 'EM DESLOCAMENTO', 10, '2026-12-31T16:00:00.000Z', 1.5, 15, 1, '["T1"]', 'Normal']);
+    await dbRun(insOcc, [snap, '1002', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'RIO DE JANEIRO|GAVEA', 'GAVEA', 'NAO PROGRAMADA', 'EM PREPARACAO', 25, '2026-12-31T16:10:00.000Z', 1.2, 30, 2, '["T2","T5"]', 'Normal']);
+    await dbRun(insOcc, [snap, '1003', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'RIO DE JANEIRO|TIJUCA', 'TIJUCA', 'NAO PROGRAMADA', 'EM EXECUCAO', 15, '2026-12-31T16:20:00.000Z', 2.5, 37.5, 1, '["T3"]', 'Normal']);
+    await dbRun(insOcc, [snap, '1005', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'RIO DE JANEIRO|GAVEA', 'GAVEA', 'NAO PROGRAMADA', 'EM PREPARACAO', 10, '2026-12-31T16:30:00.000Z', 0.1, 1, 0, '[]', 'Normal']);
   }
 
-  const insEvent = db.prepare(`
-    INSERT INTO events (
+  const insEvent = `INSERT INTO events (
       snapshot_id, created_at, type, severity, scope, entity_key, entity_name, occurrence_number, municipality, neighborhood,
       title, description, metric, previous_value, current_value, delta, metadata
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  insEvent.run(2, T2, 'state_change', 'positive', 'state', 'RJ', 'Rio de Janeiro', null, null, null, 'Menos clientes sem energia no estado', 'Resumo do estado', 'affected', 100, 60, -40, '{"before":{"affected":100},"after":{"affected":60}}');
-  insEvent.run(2, T2, 'region_better', 'positive', 'region', 'RIO DE JANEIRO|COPACABANA', 'COPACABANA', null, 'RIO DE JANEIRO', 'COPACABANA', 'Recuperação no bairro Copacabana', 'Clientes sem energia 40 → 10 (−30)', 'affected', 40, 10, -30, '{"level":"neighborhood"}');
-  insEvent.run(2, T2, 'occurrence_new', 'negative', 'occurrence', '1005', '1005', '1005', 'RIO DE JANEIRO', 'GAVEA', 'Nova ocorrência #1005', 'Gávea · Rio de Janeiro — 10 clientes afetados', 'affected', 0, 10, 10, null);
-  insEvent.run(2, T2, 'occurrence_closed', 'positive', 'occurrence', '1004', '1004', '1004', 'NITEROI', 'CENTRO', 'Ocorrência #1004 saiu da lista ativa', 'Não aparece mais na relação ativa', 'affected', 20, 0, -20, null);
-  insEvent.run(2, T2, 'occurrence_new', 'info', 'occurrence', '1099', '1099', '1099', 'RIO DE JANEIRO', 'COPACABANA', 'Nova ocorrência #1099', 'Ocorrência de baixo impacto', 'affected', 0, 1, 1, null);
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  await dbRun(insEvent, [2, T2, 'state_change', 'positive', 'state', 'RJ', 'Rio de Janeiro', null, null, null, 'Menos clientes sem energia no estado', 'Resumo do estado', 'affected', 100, 60, -40, '{"before":{"affected":100},"after":{"affected":60}}']);
+  await dbRun(insEvent, [2, T2, 'region_better', 'positive', 'region', 'RIO DE JANEIRO|COPACABANA', 'COPACABANA', null, 'RIO DE JANEIRO', 'COPACABANA', 'Recuperação no bairro Copacabana', 'Clientes sem energia 40 → 10 (−30)', 'affected', 40, 10, -30, '{"level":"neighborhood"}']);
+  await dbRun(insEvent, [2, T2, 'occurrence_new', 'negative', 'occurrence', '1005', '1005', '1005', 'RIO DE JANEIRO', 'GAVEA', 'Nova ocorrência #1005', 'Gávea · Rio de Janeiro — 10 clientes afetados', 'affected', 0, 10, 10, null]);
+  await dbRun(insEvent, [2, T2, 'occurrence_closed', 'positive', 'occurrence', '1004', '1004', '1004', 'NITEROI', 'CENTRO', 'Ocorrência #1004 saiu da lista ativa', 'Não aparece mais na relação ativa', 'affected', 20, 0, -20, null]);
+  await dbRun(insEvent, [2, T2, 'occurrence_new', 'info', 'occurrence', '1099', '1099', '1099', 'RIO DE JANEIRO', 'COPACABANA', 'Nova ocorrência #1099', 'Ocorrência de baixo impacto', 'affected', 0, 1, 1, null]);
+
+  // Em PostgreSQL, insere com ids explícitos e avança as sequences para os próximos inserts.
+  if (process.env.DATABASE_URL) {
+    for (const table of ['snapshots', 'events']) {
+      await dbQuery(`SELECT setval(pg_get_serial_sequence('${table}', 'id'), (SELECT MAX(id) FROM ${table}))`);
+    }
+  }
 }
 
 beforeAll(async () => {
-  db = (await import('../server/db')).db;
+  const dbModule = await import('../server/db');
+  dbRun = dbModule.dbRun;
+  dbQuery = dbModule.dbQuery;
+  closeDatabase = dbModule.closeDatabase;
   analytics = await import('../server/analytics');
   ApiError = (await import('../server/errors')).ApiError;
-  seed();
+  await seed();
 });
 
-afterAll(() => {
-  try {
-    db?.close();
-  } catch {
-    /* ignore */
-  }
+afterAll(async () => {
+  await closeDatabase();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
 const expectApiError = async (fn: () => unknown, status: number, messagePart?: string) => {
   try {
-    fn();
+    await fn();
     throw new Error('Era esperado um ApiError, mas a chamada retornou normalmente.');
   } catch (error) {
     expect(error).toBeInstanceOf(ApiError);
@@ -129,8 +127,8 @@ const expectApiError = async (fn: () => unknown, status: number, messagePart?: s
 };
 
 describe('séries temporais e visão geral', () => {
-  it('monta a série por período, por ids e com downsample preservando primeiro e último ponto', () => {
-    const series = analytics.getSeries({ range: '24h' });
+  it('monta a série por período, por ids e com downsample preservando primeiro e último ponto', async () => {
+    const series = await analytics.getSeries({ range: '24h' });
     expect(series.range).toBe('24h');
     expect(series.snapshotsInRange).toBe(3);
     expect(series.points.map((p) => p.snapshotId)).toEqual([1, 2, 3]);
@@ -142,25 +140,24 @@ describe('séries temporais e visão geral', () => {
     expect(series.first?.id).toBe(1);
     expect(series.last?.id).toBe(3);
 
-    const lastHour = analytics.getSeries({ range: '1h' });
+    const lastHour = await analytics.getSeries({ range: '1h' });
     expect(lastHour.points.map((p) => p.snapshotId)).toEqual([1, 2, 3]);
     expect(lastHour.stats.avgIntervalSeconds).toBe(1350);
 
-    const between = analytics.getSeries({ fromId: 1, toId: 2, maxPoints: 2 });
+    const between = await analytics.getSeries({ fromId: 1, toId: 2, maxPoints: 2 });
     expect(between.points.map((p) => p.snapshotId)).toEqual([1, 2]);
     expect(between.range).toBe('24h');
 
-    const sampled = analytics.getSeries({ fromId: 1, toId: 3, maxPoints: 2 });
+    const sampled = await analytics.getSeries({ fromId: 1, toId: 3, maxPoints: 2 });
     expect(sampled.points.map((p) => p.snapshotId)).toEqual([1, 3]);
     expect(sampled.snapshotsInRange).toBe(3);
-
-    expect(() => analytics.getSeries({ range: 'ontem' })).toThrowError(/Período inválido/);
-    expectApiError(() => analytics.getSeries({ fromId: 3, toId: 1 }), 400, 'anterior ao final');
-    expectApiError(() => analytics.getSeries({ fromId: 999, toId: 1 }), 404, 'Snapshot inicial');
+    await expectApiError(async () => analytics.getSeries({ range: 'ontem' }), 400);
+    await expectApiError(async () => analytics.getSeries({ fromId: 3, toId: 1 }), 400, 'anterior ao final');
+    await expectApiError(async () => analytics.getSeries({ fromId: 999, toId: 1 }), 404, 'Snapshot inicial');
   });
 
-  it('resume o overview com KPIs, rankings, situações, duração e cobertura', () => {
-    const overview = analytics.getOverview();
+  it('resume o overview com KPIs, rankings, situações, duração e cobertura', async () => {
+    const overview = await analytics.getOverview();
     expect(overview.snapshot.id).toBe(3);
     expect(overview.previous?.id).toBe(2);
     expect(overview.baselineForDelta?.id).toBe(2);
@@ -218,8 +215,8 @@ describe('séries temporais e visão geral', () => {
 });
 
 describe('regiões', () => {
-  it('compara municípios com a coleta anterior e calcula totais', () => {
-    const result = analytics.getRegions('municipality', { snapshotId: 2 });
+  it('compara municípios com a coleta anterior e calcula totais', async () => {
+    const result = await analytics.getRegions('municipality', { snapshotId: 2 });
     expect(result.snapshot.id).toBe(2);
     expect(result.compareSnapshot?.id).toBe(1);
     expect(result.regions).toHaveLength(2);
@@ -234,24 +231,24 @@ describe('regiões', () => {
     expect(result.totals).toEqual({ regions: 2, affected: 60, occurrences: 4, teams: 4, clients: 10_000, chi: 80.25 });
   });
 
-  it('permite desligar a comparação e usar a primeira coleta como base', () => {
-    const noCompare = analytics.getRegions('neighborhood', { snapshotId: 2, compareMode: 'none' });
+  it('permite desligar a comparação e usar a primeira coleta como base', async () => {
+    const noCompare = await analytics.getRegions('neighborhood', { snapshotId: 2, compareMode: 'none' });
     expect(noCompare.compareSnapshot).toBeNull();
     expect(noCompare.regions).toHaveLength(3);
     expect(noCompare.regions.every((r) => r.delta === null && r.compare === null)).toBe(true);
     expect(noCompare.totals).toMatchObject({ regions: 3, affected: 60, occurrences: 4, teams: 4, clients: 0, chi: 80.25 });
 
-    const withFirst = analytics.getRegions('neighborhood', { snapshotId: 3, compareMode: 'first' });
+    const withFirst = await analytics.getRegions('neighborhood', { snapshotId: 3, compareMode: 'first' });
     expect(withFirst.compareSnapshot?.id).toBe(1);
     const gape = withFirst.regions.find((r) => r.key === 'RIO DE JANEIRO|GAVEA')!;
     expect(gape.delta?.affected).toBe(15);
     expect(gape.compare?.affected).toBe(20);
 
-    expectApiError(() => analytics.getRegions('municipality', { snapshotId: 2, compareId: 999 }), 404, 'Snapshot de comparação');
+    await expectApiError(async () => analytics.getRegions('municipality', { snapshotId: 2, compareId: 999 }), 404, 'Snapshot de comparação');
   });
 
-  it('retorna detalhe da região com histórico e ocorrências', () => {
-    const detail = analytics.getRegionDetail('neighborhood', 'RIO DE JANEIRO|COPACABANA', { snapshotId: 2 });
+  it('retorna detalhe da região com histórico e ocorrências', async () => {
+    const detail = await analytics.getRegionDetail('neighborhood', 'RIO DE JANEIRO|COPACABANA', { snapshotId: 2 });
     expect(detail.level).toBe('neighborhood');
     expect(detail.compareSnapshot?.id).toBe(1);
     expect(detail.region).toMatchObject({ key: 'RIO DE JANEIRO|COPACABANA', name: 'COPACABANA', affected: 10, occurrences: 1, teams: 1, impact: 'attention' });
@@ -262,25 +259,25 @@ describe('regiões', () => {
     ]);
     expect(detail.occurrences.map((o) => o.number)).toEqual(['1001']);
 
-    const mun = analytics.getRegionDetail('municipality', 'RIO DE JANEIRO', { snapshotId: 2 });
+    const mun = await analytics.getRegionDetail('municipality', 'RIO DE JANEIRO', { snapshotId: 2 });
     expect(mun.region.affected).toBe(60);
     expect(mun.region.delta?.affected).toBe(-20);
     expect(mun.history.map((h) => h.affected)).toEqual([80, 60]);
     expect(mun.occurrences.map((o) => o.number).sort()).toEqual(['1001', '1002', '1003', '1005']);
 
-    const historical = analytics.getRegionDetail('neighborhood', 'NITEROI|CENTRO', { snapshotId: 1 });
+    const historical = await analytics.getRegionDetail('neighborhood', 'NITEROI|CENTRO', { snapshotId: 1 });
     expect(historical.region.affected).toBe(20);
     expect(historical.region.delta).toBeNull();
     expect(historical.occurrences.map((o) => o.number)).toEqual(['1004']);
 
-    expectApiError(() => analytics.getRegionDetail('neighborhood', 'NITEROI|CENTRO', { snapshotId: 2 }), 404, 'Região não encontrada');
-    expectApiError(() => analytics.getRegionDetail('municipality', 'INEQUIVOCAL', { snapshotId: 2 }), 404, 'Região não encontrada');
+    await expectApiError(async () => analytics.getRegionDetail('neighborhood', 'NITEROI|CENTRO', { snapshotId: 2 }), 404, 'Região não encontrada');
+    await expectApiError(async () => analytics.getRegionDetail('municipality', 'INEQUIVOCAL', { snapshotId: 2 }), 404, 'Região não encontrada');
   });
 });
 
 describe('comparador (diff entre coletas)', () => {
-  it('calcula métricas de estado, regiões e ocorrências entre as coletas 1 e 2', () => {
-    const diff = analytics.getDiff(1, 2);
+  it('calcula métricas de estado, regiões e ocorrências entre as coletas 1 e 2', async () => {
+    const diff = await analytics.getDiff(1, 2);
     expect(diff.from.id).toBe(1);
     expect(diff.to.id).toBe(2);
 
@@ -346,8 +343,8 @@ describe('comparador (diff entre coletas)', () => {
     expect(diff.events[0].id).toBe(5);
   });
 
-  it('usa a coleta anterior como base padrão e retorna diff vazio quando as coletas são idênticas', () => {
-    const byDefault = analytics.getDiff();
+  it('usa a coleta anterior como base padrão e retorna diff vazio quando as coletas são idênticas', async () => {
+    const byDefault = await analytics.getDiff();
     expect(byDefault.from.id).toBe(2);
     expect(byDefault.to.id).toBe(3);
     expect(byDefault.state.every((m) => m.delta === 0 && m.tone === 'neutral' && m.deltaPct === 0)).toBe(true);
@@ -357,17 +354,17 @@ describe('comparador (diff entre coletas)', () => {
     expect(byDefault.events).toEqual([]);
   });
 
-  it('rejeita intervalos inválidos', () => {
-    expectApiError(() => analytics.getDiff(2, 1), 400, 'anterior à coleta final');
-    expectApiError(() => analytics.getDiff(1, 1), 400, 'duas coletas diferentes');
+  it('rejeita intervalos inválidos', async () => {
+    await expectApiError(async () => analytics.getDiff(2, 1), 400, 'anterior à coleta final');
+    await expectApiError(async () => analytics.getDiff(1, 1), 400, 'duas coletas diferentes');
   });
 });
 
 describe('ocorrências', () => {
   const numbers = (items: Occurrence[]) => items.map((o) => o.number);
 
-  it('lista, ordena e pagina as ocorrências da coleta', () => {
-    const result = analytics.getOccurrences({ snapshotId: 2 });
+  it('lista, ordena e pagina as ocorrências da coleta', async () => {
+    const result = await analytics.getOccurrences({ snapshotId: 2 });
     expect(result.snapshotId).toBe(2);
     expect(result.total).toBe(4);
     expect(result.page).toBe(1);
@@ -386,53 +383,53 @@ describe('ocorrências', () => {
     expect(situations).toEqual({ EM_PREPARACAO: 2, EM_DESLOCAMENTO: 1, EM_EXECUCAO: 1 });
     expect(result.facets.types).toEqual([{ key: 'NAO_PROGRAMADA', count: 4 }]);
 
-    const page2 = analytics.getOccurrences({ snapshotId: 2, page: 2, pageSize: 2 });
+    const page2 = await analytics.getOccurrences({ snapshotId: 2, page: 2, pageSize: 2 });
     expect(numbers(page2.items)).toEqual(['1001', '1005']);
     expect(page2.total).toBe(4);
     expect(page2.page).toBe(2);
     expect(page2.summary.affected).toBe(60);
 
     // em empate de clientes, o CHI maior vem primeiro (desempate fixo por CHI decrescente)
-    const asc = analytics.getOccurrences({ snapshotId: 2, sort: 'affected', order: 'asc', pageSize: 2 });
+    const asc = await analytics.getOccurrences({ snapshotId: 2, sort: 'affected', order: 'asc', pageSize: 2 });
     expect(numbers(asc.items)).toEqual(['1001', '1005']);
 
-    const byDuration = analytics.getOccurrences({ snapshotId: 2, sort: 'duration' });
+    const byDuration = await analytics.getOccurrences({ snapshotId: 2, sort: 'duration' });
     expect(numbers(byDuration.items)).toEqual(['1003', '1001', '1002', '1005']);
-    const byReported = analytics.getOccurrences({ snapshotId: 2, sort: 'reported', order: 'desc' });
+    const byReported = await analytics.getOccurrences({ snapshotId: 2, sort: 'reported', order: 'desc' });
     expect(numbers(byReported.items)).toEqual(['1005', '1003', '1002', '1001']);
   });
 
-  it('filtra por município, bairro, situação, tipo, equipe, impacto mínimo e busca textual', () => {
-    expect(analytics.getOccurrences({ snapshotId: 2, municipality: 'RIO DE JANEIRO' }).total).toBe(4);
-    expect(analytics.getOccurrences({ snapshotId: 2, municipality: 'NITEROI' }).total).toBe(0);
-    expect(numbers(analytics.getOccurrences({ snapshotId: 2, neighborhood: 'RIO DE JANEIRO|GAVEA' }).items)).toEqual(['1002', '1005']);
+  it('filtra por município, bairro, situação, tipo, equipe, impacto mínimo e busca textual', async () => {
+    expect((await analytics.getOccurrences({ snapshotId: 2, municipality: 'RIO DE JANEIRO' })).total).toBe(4);
+    expect((await analytics.getOccurrences({ snapshotId: 2, municipality: 'NITEROI' })).total).toBe(0);
+    expect(numbers((await analytics.getOccurrences({ snapshotId: 2, neighborhood: 'RIO DE JANEIRO|GAVEA' })).items)).toEqual(['1002', '1005']);
 
-    const preparing = analytics.getOccurrences({ snapshotId: 2, situation: 'EM PREPARACAO' });
+    const preparing = await analytics.getOccurrences({ snapshotId: 2, situation: 'EM PREPARACAO' });
     expect(preparing.total).toBe(2);
     expect(numbers(preparing.items)).toEqual(['1002', '1005']);
-    expect(analytics.getOccurrences({ snapshotId: 2, type: 'NAO PROGRAMADA' }).total).toBe(4);
-    expect(analytics.getOccurrences({ snapshotId: 2, type: 'PROGRAMADA' }).total).toBe(0);
+    expect((await analytics.getOccurrences({ snapshotId: 2, type: 'NAO PROGRAMADA' })).total).toBe(4);
+    expect((await analytics.getOccurrences({ snapshotId: 2, type: 'PROGRAMADA' })).total).toBe(0);
 
-    expect(numbers(analytics.getOccurrences({ snapshotId: 2, team: 'with' }).items)).toEqual(['1002', '1003', '1001']);
-    expect(numbers(analytics.getOccurrences({ snapshotId: 2, team: 'without' }).items)).toEqual(['1005']);
+    expect(numbers((await analytics.getOccurrences({ snapshotId: 2, team: 'with' })).items)).toEqual(['1002', '1003', '1001']);
+    expect(numbers((await analytics.getOccurrences({ snapshotId: 2, team: 'without' })).items)).toEqual(['1005']);
 
-    const big = analytics.getOccurrences({ snapshotId: 2, minAffected: 15 });
+    const big = await analytics.getOccurrences({ snapshotId: 2, minAffected: 15 });
     expect(numbers(big.items)).toEqual(['1002', '1003']);
     expect(big.summary.affected).toBe(40);
 
-    expect(numbers(analytics.getOccurrences({ snapshotId: 2, q: 'copa' }).items)).toEqual(['1001']);
-    expect(numbers(analytics.getOccurrences({ snapshotId: 2, q: 'T3' }).items)).toEqual(['1003']);
-    expect(numbers(analytics.getOccurrences({ snapshotId: 2, q: '1005' }).items)).toEqual(['1005']);
+    expect(numbers((await analytics.getOccurrences({ snapshotId: 2, q: 'copa' })).items)).toEqual(['1001']);
+    expect(numbers((await analytics.getOccurrences({ snapshotId: 2, q: 'T3' })).items)).toEqual(['1003']);
+    expect(numbers((await analytics.getOccurrences({ snapshotId: 2, q: '1005' })).items)).toEqual(['1005']);
     // curinga do LIKE precisa ser escapado
-    expect(analytics.getOccurrences({ snapshotId: 2, q: '%' }).total).toBe(0);
-    expect(analytics.getOccurrences({ snapshotId: 2, q: '_' }).total).toBe(0);
+    expect((await analytics.getOccurrences({ snapshotId: 2, q: '%' })).total).toBe(0);
+    expect((await analytics.getOccurrences({ snapshotId: 2, q: '_' })).total).toBe(0);
 
-    const combined = analytics.getOccurrences({ snapshotId: 2, municipality: 'RIO DE JANEIRO', neighborhood: 'RIO DE JANEIRO|GAVEA', team: 'with', q: '1002' });
+    const combined = await analytics.getOccurrences({ snapshotId: 2, municipality: 'RIO DE JANEIRO', neighborhood: 'RIO DE JANEIRO|GAVEA', team: 'with', q: '1002' });
     expect(numbers(combined.items)).toEqual(['1002']);
   });
 
-  it('retorna o detalhe da ocorrência com histórico entre coletas', () => {
-    const detail = analytics.getOccurrenceDetail('1001', 2);
+  it('retorna o detalhe da ocorrência com histórico entre coletas', async () => {
+    const detail = await analytics.getOccurrenceDetail('1001', 2);
     expect(detail.active).toBe(true);
     expect(detail.appearances).toBe(2);
     expect(detail.firstSeenAt).toBe(T1);
@@ -445,7 +442,7 @@ describe('ocorrências', () => {
     expect(detail.events).toEqual([]);
 
     // ocorrência encerrada: não está ativa na coleta atual, mas o último registro conhecido é exibido
-    const closed = analytics.getOccurrenceDetail('1004', 2);
+    const closed = await analytics.getOccurrenceDetail('1004', 2);
     expect(closed.active).toBe(false);
     expect(closed.appearances).toBe(1);
     expect(closed.firstSeenAt).toBe(T1);
@@ -454,13 +451,13 @@ describe('ocorrências', () => {
     expect(closed.history).toHaveLength(1);
     expect(closed.events.map((e) => e.type)).toEqual(['occurrence_closed']);
 
-    expectApiError(() => analytics.getOccurrenceDetail('9999'), 404, 'Ocorrência não encontrada');
+    await expectApiError(async () => analytics.getOccurrenceDetail('9999'), 404, 'Ocorrência não encontrada');
   });
 });
 
 describe('eventos e linha do tempo', () => {
-  it('pagina por cursor, filtra por categoria/severidade e calcula contagens', () => {
-    const all = analytics.getEvents();
+  it('pagina por cursor, filtra por categoria/severidade e calcula contagens', async () => {
+    const all = await analytics.getEvents();
     expect(all.total).toBe(5);
     expect(all.items.map((e) => e.id)).toEqual([5, 4, 3, 2, 1]);
     expect(all.hasMore).toBe(false);
@@ -471,51 +468,51 @@ describe('eventos e linha do tempo', () => {
     expect(all.counts).toEqual({ positive: 3, negative: 1, neutral: 0, info: 1 });
     expect(all.categories).toEqual({ all: 5, new: 2, closed: 1, status: 0, affected: 0, teams: 0, region: 1, state: 1 });
 
-    const firstPage = analytics.getEvents({ limit: 2 });
+    const firstPage = await analytics.getEvents({ limit: 2 });
     expect(firstPage.items.map((e) => e.id)).toEqual([5, 4]);
     expect(firstPage.hasMore).toBe(true);
     expect(firstPage.nextBefore).toBe(4);
     expect(firstPage.total).toBe(5);
 
-    const secondPage = analytics.getEvents({ limit: 2, beforeId: 4 });
+    const secondPage = await analytics.getEvents({ limit: 2, beforeId: 4 });
     expect(secondPage.items.map((e) => e.id)).toEqual([3, 2]);
     expect(secondPage.hasMore).toBe(true);
     expect(secondPage.nextBefore).toBe(2);
 
-    const thirdPage = analytics.getEvents({ limit: 2, beforeId: 2 });
+    const thirdPage = await analytics.getEvents({ limit: 2, beforeId: 2 });
     expect(thirdPage.items.map((e) => e.id)).toEqual([1]);
     expect(thirdPage.hasMore).toBe(false);
     expect(thirdPage.nextBefore).toBeNull();
 
-    const newEvents = analytics.getEvents({ category: 'new' });
+    const newEvents = await analytics.getEvents({ category: 'new' });
     expect(newEvents.total).toBe(2);
     expect(newEvents.items.map((e) => e.id)).toEqual([5, 3]);
     expect(newEvents.items.every((e) => e.type === 'occurrence_new')).toBe(true);
     expect(newEvents.counts).toEqual({ positive: 0, negative: 1, neutral: 0, info: 1 });
 
-    const region = analytics.getEvents({ category: 'region' });
+    const region = await analytics.getEvents({ category: 'region' });
     expect(region.total).toBe(1);
     expect(region.items[0]).toMatchObject({ type: 'region_better', entityKey: 'RIO DE JANEIRO|COPACABANA', metadata: { level: 'neighborhood' } });
 
-    const positive = analytics.getEvents({ severity: 'positive' });
+    const positive = await analytics.getEvents({ severity: 'positive' });
     expect(positive.items.map((e) => e.id)).toEqual([4, 2, 1]);
     expect(positive.counts).toEqual({ positive: 3, negative: 0, neutral: 0, info: 0 });
 
-    const stateAndPositive = analytics.getEvents({ category: 'state', severity: 'positive' });
+    const stateAndPositive = await analytics.getEvents({ category: 'state', severity: 'positive' });
     expect(stateAndPositive.total).toBe(1);
     expect(stateAndPositive.items[0].type).toBe('state_change');
 
     // categoria desconhecida cai para "tudo"; limite é normalizado
-    expect(analytics.getEvents({ category: 'inexistente' }).total).toBe(5);
-    const limited = analytics.getEvents({ limit: 0 });
+    expect((await analytics.getEvents({ category: 'inexistente' })).total).toBe(5);
+    const limited = await analytics.getEvents({ limit: 0 });
     expect(limited.items).toHaveLength(1);
     expect(limited.hasMore).toBe(true);
   });
 });
 
 describe('sistema e opções de coleta', () => {
-  it('consolida contagens, cobertura, fontes e banco', () => {
-    const info = analytics.getSystemInfo();
+  it('consolida contagens, cobertura, fontes e banco', async () => {
+    const info = await analytics.getSystemInfo();
     expect(info.latest?.id).toBe(3);
     expect(info.first?.id).toBe(1);
     expect(info.counts).toEqual({
@@ -528,7 +525,8 @@ describe('sistema e opções de coleta', () => {
       neighborhoods: 3,
       geoPolygons: 1116,
     });
-    expect(info.database.path).toBe(process.env.DATABASE_PATH);
+    if (process.env.DATABASE_URL) expect(info.database.path).toMatch(/^PostgreSQL/);
+    else expect(info.database.path).toBe(process.env.DATABASE_PATH);
     expect(info.database.sizeBytes).toBeGreaterThan(0);
     expect(info.sources.map((s) => s.key)).toEqual(['state', 'municipalities', 'neighborhoods', 'geo']);
     expect(info.sources.find((s) => s.key === 'geo')).toMatchObject({ ok: true, records: 1116 });
@@ -538,8 +536,8 @@ describe('sistema e opções de coleta', () => {
     expect(info.intervalSeconds).toBeGreaterThanOrEqual(15);
   });
 
-  it('lista opções de snapshot em ordem decrescente', () => {
-    const options = analytics.getSnapshotOptions(10);
+  it('lista opções de snapshot em ordem decrescente', async () => {
+    const options = await analytics.getSnapshotOptions(10);
     expect(options.map((o) => o.id)).toEqual([3, 2, 1]);
     expect(options[1]).toMatchObject({ id: 2, customersAffected: 60, occurrencesCount: 4, teamsCount: 4, chi: 80.25, pctWithPower: 99.4, durationMs: 300 });
   });

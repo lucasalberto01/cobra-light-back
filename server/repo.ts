@@ -1,4 +1,4 @@
-import { db } from './db';
+import { dbGet, dbQuery } from './db';
 import type { EventItem, Occurrence, RegionMetrics, RegionRow, Snapshot } from '../shared/types';
 import { DEFAULT_THRESHOLDS, impactFor } from '../shared/impact';
 
@@ -72,7 +72,7 @@ export function mapRegionBase(row: Row, level: 'municipality' | 'neighborhood'):
     municipality: level === 'municipality' ? null : String(row.municipality),
     municipalityKey: String(row.municipality_key),
     geoKey: row.geo_key ? String(row.geo_key) : null,
-    matched: Boolean(row.matched ?? level === 'municipality'),
+    matched: Boolean(Number(row.matched ?? (level === 'municipality' ? 1 : 0))),
     occurrences: Number(row.occurrences),
     affected,
     clients,
@@ -88,50 +88,51 @@ export function mapRegionBase(row: Row, level: 'municipality' | 'neighborhood'):
   };
 }
 
-export function getSnapshot(id: number): Snapshot | null {
-  const row = db.prepare('SELECT * FROM snapshots WHERE id = ?').get(id) as Row | undefined;
+export async function getSnapshot(id: number): Promise<Snapshot | null> {
+  const row = await dbGet<Row>('SELECT * FROM snapshots WHERE id = ?', [id]);
   return row ? mapSnapshot(row) : null;
 }
 
-export function getLatestSnapshot(): Snapshot | null {
-  const row = db.prepare('SELECT * FROM snapshots ORDER BY id DESC LIMIT 1').get() as Row | undefined;
+export async function getLatestSnapshot(): Promise<Snapshot | null> {
+  const row = await dbGet<Row>('SELECT * FROM snapshots ORDER BY id DESC LIMIT 1');
   return row ? mapSnapshot(row) : null;
 }
 
-export function getFirstSnapshot(): Snapshot | null {
-  const row = db.prepare('SELECT * FROM snapshots ORDER BY id ASC LIMIT 1').get() as Row | undefined;
+export async function getFirstSnapshot(): Promise<Snapshot | null> {
+  const row = await dbGet<Row>('SELECT * FROM snapshots ORDER BY id ASC LIMIT 1');
   return row ? mapSnapshot(row) : null;
 }
 
-export function getPreviousSnapshot(id: number): Snapshot | null {
-  const row = db.prepare('SELECT * FROM snapshots WHERE id < ? ORDER BY id DESC LIMIT 1').get(id) as Row | undefined;
+export async function getPreviousSnapshot(id: number): Promise<Snapshot | null> {
+  const row = await dbGet<Row>('SELECT * FROM snapshots WHERE id < ? ORDER BY id DESC LIMIT 1', [id]);
   return row ? mapSnapshot(row) : null;
 }
 
-export function getSnapshotCount(): number {
-  return Number((db.prepare('SELECT COUNT(*) AS n FROM snapshots').get() as Row).n);
+export async function getSnapshotCount(): Promise<number> {
+  const row = await dbGet<Row>('SELECT COUNT(*) AS n FROM snapshots');
+  return Number(row?.n ?? 0);
 }
 
-export function listSnapshots(limit = 5000, sinceIso?: string | null): Snapshot[] {
+export async function listSnapshots(limit = 5000, sinceIso?: string | null): Promise<Snapshot[]> {
   const rows = sinceIso
-    ? (db.prepare('SELECT * FROM snapshots WHERE collected_at >= ? ORDER BY id DESC LIMIT ?').all(sinceIso, limit) as Row[])
-    : (db.prepare('SELECT * FROM snapshots ORDER BY id DESC LIMIT ?').all(limit) as Row[]);
+    ? await dbQuery<Row>('SELECT * FROM snapshots WHERE collected_at >= ? ORDER BY id DESC LIMIT ?', [sinceIso, limit])
+    : await dbQuery<Row>('SELECT * FROM snapshots ORDER BY id DESC LIMIT ?', [limit]);
   return rows.map(mapSnapshot);
 }
 
-export function getOccurrencesForSnapshot(snapshotId: number, limit?: number): Occurrence[] {
+export async function getOccurrencesForSnapshot(snapshotId: number, limit?: number): Promise<Occurrence[]> {
   const rows = limit
-    ? (db.prepare('SELECT * FROM occurrences WHERE snapshot_id = ? ORDER BY affected DESC, chi DESC LIMIT ?').all(snapshotId, limit) as Row[])
-    : (db.prepare('SELECT * FROM occurrences WHERE snapshot_id = ?').all(snapshotId) as Row[]);
+    ? await dbQuery<Row>('SELECT * FROM occurrences WHERE snapshot_id = ? ORDER BY affected DESC, chi DESC LIMIT ?', [snapshotId, limit])
+    : await dbQuery<Row>('SELECT * FROM occurrences WHERE snapshot_id = ?', [snapshotId]);
   return rows.map(mapOccurrence);
 }
 
-export function getRegionRows(snapshotId: number, level: 'municipality' | 'neighborhood'): RegionRow[] {
+export async function getRegionRows(snapshotId: number, level: 'municipality' | 'neighborhood'): Promise<RegionRow[]> {
   if (level === 'municipality') {
-    const rows = db.prepare('SELECT * FROM municipalities WHERE snapshot_id = ? ORDER BY affected DESC, occurrences DESC').all(snapshotId) as Row[];
+    const rows = await dbQuery<Row>('SELECT * FROM municipalities WHERE snapshot_id = ? ORDER BY affected DESC, occurrences DESC', [snapshotId]);
     return rows.map((row) => mapRegionBase(row, 'municipality'));
   }
-  const rows = db.prepare('SELECT * FROM neighborhoods WHERE snapshot_id = ? ORDER BY affected DESC, occurrences DESC').all(snapshotId) as Row[];
+  const rows = await dbQuery<Row>('SELECT * FROM neighborhoods WHERE snapshot_id = ? ORDER BY affected DESC, occurrences DESC', [snapshotId]);
   return rows.map((row) => mapRegionBase(row, 'neighborhood'));
 }
 

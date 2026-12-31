@@ -1,7 +1,7 @@
 import './env';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { db, getSetting, setSetting, transaction } from './db';
+import { dbGet, dbInsert, dbRun, dbTx, getSetting, setSetting, type DbExecutor } from './db';
 import { fetchLightBundle } from './light';
 import { buildNormalizedSnapshot } from './transform';
 import { buildEvents, regionSnapshotFromNormalized, type NewEvent } from './diff';
@@ -35,17 +35,16 @@ export function collectOnce(trigger: 'auto' | 'manual' | 'startup' | 'cli' = 'au
   return inFlight;
 }
 
-function insertEvents(snapshotId: number, createdAt: string, events: NewEvent[]): void {
+async function insertEvents(tx: DbExecutor, snapshotId: number, createdAt: string, events: NewEvent[]): Promise<void> {
   if (!events.length) return;
-  const stmt = db.prepare(`
-    INSERT INTO events (
-      snapshot_id, created_at, type, severity, scope, entity_key, entity_name,
-      occurrence_number, municipality, neighborhood, title, description,
-      metric, previous_value, current_value, delta, metadata
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
   for (const e of events) {
-    stmt.run(
+    await tx.run(`
+      INSERT INTO events (
+        snapshot_id, created_at, type, severity, scope, entity_key, entity_name,
+        occurrence_number, municipality, neighborhood, title, description,
+        metric, previous_value, current_value, delta, metadata
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, [
       snapshotId,
       createdAt,
       e.type,
@@ -63,17 +62,14 @@ function insertEvents(snapshotId: number, createdAt: string, events: NewEvent[])
       e.currentValue,
       e.delta,
       e.metadata ? JSON.stringify(e.metadata) : null,
-    );
+    ]);
   }
 }
 
 async function doCollect(trigger: string): Promise<CollectResult> {
   const t0 = performance.now();
   const startedAt = new Date().toISOString();
-  const run = db
-    .prepare('INSERT INTO collection_runs (started_at, status, trigger) VALUES (?, ?, ?)')
-    .run(startedAt, 'running', trigger);
-  const runId = Number(run.lastInsertRowid);
+  const runId = await dbInsert('INSERT INTO collection_runs (started_at, status, trigger) VALUES (?, ?, ?)', [startedAt, 'running', trigger]);
 
   try {
     const bundle = await fetchLightBundle();
@@ -81,114 +77,108 @@ async function doCollect(trigger: string): Promise<CollectResult> {
     const normalized = buildNormalizedSnapshot(bundle, getGeoIndex(), collectedAt);
     const durationMs = Math.round(performance.now() - t0);
 
-    const previous = getLatestSnapshot();
+    const previous = await getLatestSnapshot();
     let events: NewEvent[] = [];
     if (previous) {
-      const prevOccurrences = getOccurrencesForSnapshot(previous.id);
-      const prevMunicipalities = getRegionRows(previous.id, 'municipality');
-      const prevNeighborhoods = getRegionRows(previous.id, 'neighborhood');
+      const prevOccurrences = await getOccurrencesForSnapshot(previous.id);
+      const prevMunicipalities = await getRegionRows(previous.id, 'municipality');
+      const prevNeighborhoods = await getRegionRows(previous.id, 'neighborhood');
       events = buildEvents(previous, normalized, prevOccurrences, {
         municipalities: prevMunicipalities.map((r) => ({ key: r.key, name: r.name, municipality: r.municipality ?? '', affected: r.affected, occurrences: r.occurrences })),
         neighborhoods: prevNeighborhoods.map((r) => ({ key: r.key, name: r.name, municipality: r.municipality ?? '', affected: r.affected, occurrences: r.occurrences })),
       });
     }
 
-    let snapshotId = 0;
-    transaction(() => {
-      const snap = db
-        .prepare(`
-          INSERT INTO snapshots (
-            collected_at, source_updated_at, state_updated_at, municipalities_updated_at, neighborhoods_updated_at,
-            customers_affected, customers_total, pct_with_power, occurrences_count, teams_count,
-            chi, duration_hours, status, duration_ms
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `)
-        .run(
-          normalized.collectedAt,
-          normalized.sourceUpdatedAt,
-          normalized.stateUpdatedAt,
-          normalized.municipalitiesUpdatedAt,
-          normalized.neighborhoodsUpdatedAt,
-          normalized.customersAffected,
-          normalized.customersTotal,
-          normalized.pctWithPower,
-          normalized.occurrencesCount,
-          normalized.teamsCount,
-          normalized.chi,
-          normalized.durationHours,
-          normalized.status,
-          durationMs,
-        );
-      snapshotId = Number(snap.lastInsertRowid);
+    const snapshotId = await dbTx(async (tx) => {
+      const id = await tx.insert(`
+        INSERT INTO snapshots (
+          collected_at, source_updated_at, state_updated_at, municipalities_updated_at, neighborhoods_updated_at,
+          customers_affected, customers_total, pct_with_power, occurrences_count, teams_count,
+          chi, duration_hours, status, duration_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `, [
+        normalized.collectedAt,
+        normalized.sourceUpdatedAt,
+        normalized.stateUpdatedAt,
+        normalized.municipalitiesUpdatedAt,
+        normalized.neighborhoodsUpdatedAt,
+        normalized.customersAffected,
+        normalized.customersTotal,
+        normalized.pctWithPower,
+        normalized.occurrencesCount,
+        normalized.teamsCount,
+        normalized.chi,
+        normalized.durationHours,
+        normalized.status,
+        durationMs,
+      ]);
 
-      const insMun = db.prepare(`
-        INSERT INTO municipalities (
-          snapshot_id, municipality_key, municipality, occurrences, affected, clients,
-          pct_with_power, chi, duration_hours, teams, status, source_updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
       for (const m of normalized.municipalities) {
-        insMun.run(snapshotId, m.key, m.name, m.occurrences, m.affected, m.clients, m.pctWithPower, m.chi, m.durationHours, m.teams, m.status, m.sourceUpdatedAt);
+        await tx.run(`
+          INSERT INTO municipalities (
+            snapshot_id, municipality_key, municipality, occurrences, affected, clients,
+            pct_with_power, chi, duration_hours, teams, status, source_updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, [id, m.key, m.name, m.occurrences, m.affected, m.clients, m.pctWithPower, m.chi, m.durationHours, m.teams, m.status, m.sourceUpdatedAt]);
       }
 
-      const insNei = db.prepare(`
-        INSERT INTO neighborhoods (
-          snapshot_id, region_key, geo_key, municipality_key, municipality, neighborhood,
-          occurrences, affected, clients, pct_impacted, pct_with_power, chi, duration_hours,
-          teams, status, source_updated_at, matched
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
       for (const n of normalized.neighborhoods) {
-        insNei.run(
-          snapshotId, n.key, n.geoKey ?? null, n.municipalityKey, n.municipality, n.name,
+        await tx.run(`
+          INSERT INTO neighborhoods (
+            snapshot_id, region_key, geo_key, municipality_key, municipality, neighborhood,
+            occurrences, affected, clients, pct_impacted, pct_with_power, chi, duration_hours,
+            teams, status, source_updated_at, matched
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, [
+          id, n.key, n.geoKey ?? null, n.municipalityKey, n.municipality, n.name,
           n.occurrences, n.affected, n.clients, n.pctImpacted, n.pctWithPower, n.chi,
           n.durationHours, n.teams, n.status, n.sourceUpdatedAt, n.matched ? 1 : 0,
-        );
+        ]);
       }
 
-      const insOcc = db.prepare(`
-        INSERT INTO occurrences (
-          snapshot_id, number, municipality_key, municipality, neighborhood_key, neighborhood,
-          type, situation, affected, reported_at, duration_hours, chi, teams_count, teams_json, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
       for (const o of normalized.occurrences) {
-        insOcc.run(
-          snapshotId, o.number, o.municipalityKey, o.municipality, o.neighborhoodKey, o.neighborhood,
+        await tx.run(`
+          INSERT INTO occurrences (
+            snapshot_id, number, municipality_key, municipality, neighborhood_key, neighborhood,
+            type, situation, affected, reported_at, duration_hours, chi, teams_count, teams_json, status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, [
+          id, o.number, o.municipalityKey, o.municipality, o.neighborhoodKey, o.neighborhood,
           o.type, o.situation, o.affected, o.reportedAt, o.durationHours, o.chi,
           o.teamsCount, JSON.stringify(o.teams), o.status,
-        );
+        ]);
       }
 
-      insertEvents(snapshotId, normalized.collectedAt, events);
+      await insertEvents(tx, id, normalized.collectedAt, events);
 
       const meta = {
         sources: bundle.sources,
         consistency: normalized.consistency,
         events: events.length,
       };
-      db.prepare(`
-        UPDATE collection_runs SET finished_at = ?, status = 'success', duration_ms = ?, snapshot_id = ?, meta = ?, error = NULL WHERE id = ?
-      `).run(new Date().toISOString(), durationMs, snapshotId, JSON.stringify(meta), runId);
-
-      const stats = getGeoStats();
-      setSetting('geo_meta', stats);
+      await tx.run(
+        "UPDATE collection_runs SET finished_at = ?, status = 'success', duration_ms = ?, snapshot_id = ?, meta = ?, error = NULL WHERE id = ?",
+        [new Date().toISOString(), durationMs, id, JSON.stringify(meta), runId],
+      );
+      return id;
     });
 
-    const snapshot = mapSnapshot(db.prepare('SELECT * FROM snapshots WHERE id = ?').get(snapshotId) as Record<string, any>);
+    await setSetting('geo_meta', await getGeoStats());
+    const snapshot = mapSnapshot((await dbGet<Record<string, any>>('SELECT * FROM snapshots WHERE id = ?', [snapshotId])) as Record<string, any>);
     return { snapshot, events: events.length, durationMs, runId, trigger, first: !previous };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    db.prepare(`
-      UPDATE collection_runs SET finished_at = ?, status = 'error', duration_ms = ?, error = ? WHERE id = ?
-    `).run(new Date().toISOString(), Math.round(performance.now() - t0), message.slice(0, 1000), runId);
+    await dbRun(
+      "UPDATE collection_runs SET finished_at = ?, status = 'error', duration_ms = ?, error = ? WHERE id = ?",
+      [new Date().toISOString(), Math.round(performance.now() - t0), message.slice(0, 1000), runId],
+    );
     throw error;
   }
 }
 
-export function getGeoStats() {
+export async function getGeoStats() {
   const geo = getGeoIndex();
-  const latest = getLatestSnapshot();
+  const latest = await getLatestSnapshot();
   if (!latest) {
     return {
       apiNeighborhoods: 0, matchedNeighborhoods: 0, unmatchedNeighborhoods: 0,
@@ -196,7 +186,7 @@ export function getGeoStats() {
       occurrencesTotal: 0, occurrencesCovered: 0, polygons: geo.polygons, unmatched: [],
     };
   }
-  const rows = getRegionRows(latest.id, 'neighborhood');
+  const rows = await getRegionRows(latest.id, 'neighborhood');
   const unmatchedRows = rows.filter((r) => !r.matched);
   const affectedTotal = rows.reduce((s, r) => s + r.affected, 0);
   const affectedCovered = rows.filter((r) => r.matched).reduce((s, r) => s + r.affected, 0);
@@ -220,9 +210,9 @@ export function getGeoStats() {
 }
 
 /** Permite que a API e o agendador consultem o intervalo persistido. */
-export function getIntervalSeconds(): number {
+export async function getIntervalSeconds(): Promise<number> {
   const fallback = Math.max(15, Number(process.env.COLLECT_INTERVAL_SECONDS ?? 60));
-  const stored = Number(getSetting('collect_interval_seconds', fallback));
+  const stored = Number(await getSetting('collect_interval_seconds', fallback));
   return Number.isFinite(stored) && stored >= 15 && stored <= 3600 ? Math.round(stored) : fallback;
 }
 
