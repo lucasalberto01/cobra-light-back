@@ -547,6 +547,24 @@ describe('sistema e opções de coleta', () => {
     expect(info.intervalSeconds).toBeGreaterThanOrEqual(15);
   });
 
+  it('marca cada execução do coletor com o resultado da coleta', async () => {
+    await dbRun(
+      'INSERT INTO collection_runs (started_at, finished_at, status, duration_ms, snapshot_id, error, trigger, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [T1, T2, 'success', 321, 2, null, 'auto', '{}'],
+    );
+    const info = await analytics.getSystemInfo();
+    expect(info.runs).toHaveLength(1);
+    expect(info.runs[0]).toMatchObject({ snapshotId: 2, status: 'success', durationMs: 321, trigger: 'auto', changeStatus: 'changed', eventCount: 5 });
+    expect(info.changeStats).toEqual({
+      baselineCount: 1,
+      changedCount: 1,
+      unchangedCount: 1,
+      avgChangeIntervalSeconds: 1800,
+      lastChangedSnapshotId: 2,
+      lastChangedAt: T2,
+    });
+  });
+
   it('lista opções de snapshot em ordem decrescente com flag de mudança', async () => {
     const options = await analytics.getSnapshotOptions(10);
     expect(options.map((o) => o.id)).toEqual([3, 2, 1]);

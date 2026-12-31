@@ -6,7 +6,7 @@ Este repositório é **somente backend**. O dashboard fica no repositório separ
 
 - **Stack:** Node.js 22.5+ (recomendado 24), TypeScript, Express 5, PostgreSQL (produção) / SQLite (fallback local), Redis (cache opcional), SSE.
 - **Fontes:** APIs públicas do [Mapa de Ocorrências da Light](https://mapa-ocorrencias.light.com.br/) (REN 1137) + GeoJSON oficial de bairros.
-- **Testes:** Vitest — 6 arquivos, 52 testes.
+- **Testes:** Vitest — 6 arquivos, 53 testes.
 - **Acesso:** leitura pública; coletas manuais e alterações de configuração exigem `ADMIN_TOKEN` (veja [Configurações](#configurações)).
 
 ---
@@ -89,7 +89,7 @@ Todas as rotas retornam JSON, exceto `/api/stream` (`text/event-stream`) e `/api
 | GET | `/api/events?limit=&before=&category=&severity=` | Linha do tempo paginada por cursor. Categorias: `all`, `new`, `closed`, `status`, `affected`, `teams`, `region`, `state` |
 | GET | `/api/diff?from=&to=` | Diff completo entre duas coletas (padrão: penúltima → última) |
 | GET | `/api/snapshots?limit=` | Lista de coletas (mais recentes primeiro) com `changeStatus` (`baseline`, `changed`, `unchanged`), `eventCount` e `changeStats` (quantas mudaram/ficaram iguais, tempo médio entre mudanças e última mudança) |
-| GET | `/api/system` | Coletor, banco, fontes, cobertura, execuções e configurações |
+| GET | `/api/system` | Coletor, banco, fontes, cobertura, execuções (com `changeStatus`/`eventCount` por snapshot) e configurações |
 | GET | `/api/settings` | Intervalo e limites de impacto atuais |
 | PUT | `/api/settings` | Atualiza `intervalSeconds` e/ou `thresholds` |
 | POST | `/api/collect` | Dispara coleta manual (cooldown de 8s; `409` se já houver coleta em andamento) |
@@ -211,7 +211,7 @@ Padrões: `atenção ≥ 1`, `elevado ≥ 25`, `crítico ≥ 100`, `extremo ≥ 
 ## Testes
 
 ```bash
-npm test             # Vitest: 6 arquivos, 52 testes
+npm test             # Vitest: 6 arquivos, 53 testes
 npm run test:watch
 npm run typecheck
 npm run verify       # typecheck + testes + build de produção

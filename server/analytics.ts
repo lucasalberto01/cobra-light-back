@@ -719,6 +719,9 @@ export async function getDiff(fromId?: number | null, toId?: number | null): Pro
 export async function getSystemInfo(): Promise<SystemResponse> {
   const latest = await getLatestSnapshot();
   const first = await getFirstSnapshot();
+  const snapshotFlags = await buildSnapshotOptions();
+  const flagBySnapshot = new Map(snapshotFlags.map((snap) => [snap.id, snap]));
+  const changeStats = summarizeChangeStats(snapshotFlags);
   const geo = getGeoIndex();
   const thresholds = await getThresholds();
   const runRows = await dbQuery<Row>("SELECT * FROM collection_runs WHERE status != 'running' ORDER BY id DESC LIMIT 15");
@@ -792,16 +795,23 @@ export async function getSystemInfo(): Promise<SystemResponse> {
     },
     database,
     sources,
-    runs: runRows.map((row) => ({
-      id: Number(row.id),
-      startedAt: String(row.started_at),
-      finishedAt: row.finished_at ?? null,
-      status: String(row.status),
-      durationMs: Number(row.duration_ms ?? 0),
-      snapshotId: row.snapshot_id === null || row.snapshot_id === undefined ? null : Number(row.snapshot_id),
-      error: row.error ?? null,
-      trigger: String(row.trigger ?? 'auto'),
-    })),
+    runs: runRows.map((row) => {
+      const snapshotId = row.snapshot_id === null || row.snapshot_id === undefined ? null : Number(row.snapshot_id);
+      const flag = snapshotId === null ? undefined : flagBySnapshot.get(snapshotId);
+      return {
+        id: Number(row.id),
+        startedAt: String(row.started_at),
+        finishedAt: row.finished_at ?? null,
+        status: String(row.status),
+        durationMs: Number(row.duration_ms ?? 0),
+        snapshotId,
+        error: row.error ?? null,
+        trigger: String(row.trigger ?? 'auto'),
+        changeStatus: flag?.changeStatus ?? null,
+        eventCount: flag?.eventCount ?? 0,
+      };
+    }),
+    changeStats,
     coverage: await getGeoStats(),
     thresholds,
     intervalSeconds: getCollectorState().intervalSeconds,
@@ -847,8 +857,7 @@ export async function getSnapshotOptions(limit = 300): Promise<SnapshotOption[]>
   return all.slice(-Math.max(1, Math.min(limit, 100000))).reverse();
 }
 
-export async function getSnapshotsPage(limit = 300): Promise<SnapshotsResponse> {
-  const all = await buildSnapshotOptions();
+function summarizeChangeStats(all: SnapshotOption[]): SnapshotChangeStats {
   let baselineCount = 0;
   let changedCount = 0;
   let unchangedCount = 0;
@@ -875,7 +884,7 @@ export async function getSnapshotsPage(limit = 300): Promise<SnapshotsResponse> 
     }
     if (gaps.length) avgChangeIntervalSeconds = gaps.reduce((sum, value) => sum + value, 0) / gaps.length;
   }
-  const changeStats: SnapshotChangeStats = {
+  return {
     baselineCount,
     changedCount,
     unchangedCount,
@@ -883,6 +892,11 @@ export async function getSnapshotsPage(limit = 300): Promise<SnapshotsResponse> 
     lastChangedSnapshotId: lastChanged?.id ?? null,
     lastChangedAt: lastChanged?.collectedAt ?? null,
   };
+}
+
+export async function getSnapshotsPage(limit = 300): Promise<SnapshotsResponse> {
+  const all = await buildSnapshotOptions();
+  const changeStats = summarizeChangeStats(all);
   const safeLimit = Math.max(1, Math.min(limit, 100000));
   return { items: all.slice(-safeLimit).reverse(), total: all.length, changeStats };
 }
