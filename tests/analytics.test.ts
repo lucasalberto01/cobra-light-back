@@ -631,7 +631,8 @@ describe('equipes: histórico, entradas, saídas, lugares e tempo médio', () =>
     const result = await analytics.getTeamsOverview();
     expect(result.snapshot.id).toBe(3);
     expect(result.compareSnapshot?.id).toBe(1);
-    expect(result.teams.map((t) => t.team)).toEqual(['T1', 'T2', 'T3', 'T5', 'T4']);
+    // T1 e T3 estão em deslocamento/execução: sempre antes de quem só está em preparação ou fora da lista.
+    expect(result.teams.map((t) => t.team)).toEqual(['T1', 'T3', 'T2', 'T5', 'T4']);
     expect(result.totals.teams).toBe(5);
     expect(result.totals.activeTeams).toBe(4);
     expect(result.totals.currentAssignments).toBe(4);
@@ -726,7 +727,7 @@ describe('equipes: histórico, entradas, saídas, lugares e tempo médio', () =>
     expect(gavea.teams[0].currentRegions).toBe(1);
 
     const rio = await analytics.getTeamsOverview({ municipality: 'RIO DE JANEIRO' });
-    expect(rio.teams.map((t) => t.team)).toEqual(['T1', 'T2', 'T3', 'T5']);
+    expect(rio.teams.map((t) => t.team)).toEqual(['T1', 'T3', 'T2', 'T5']);
     expect(rio.totals).toMatchObject({ teams: 4, activeTeams: 4, currentAssignments: 4, occurrencesWithTeams: 3 });
     expect(rio.teams.find((t) => t.team === 'T4')).toBeUndefined();
 

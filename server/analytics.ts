@@ -937,8 +937,22 @@ function parseTeamsJson(value: unknown): string[] {
 
 interface CurrentTeamStats {
   occurrences: number;
+  inField: number;
   affected: number;
   regions: Set<string>;
+}
+
+/** Em deslocamento ou em execução: a equipe está atendendo a ocorrência agora. */
+function isInField(situation: string): boolean {
+  const key = situationKey(situation);
+  return key === 'EM_DESLOCAMENTO' || key === 'EM_EXECUCAO';
+}
+
+/** Posição nas listas de equipes: em campo, em preparação, outras ativas e, por último, o histórico. */
+function occurrenceRank(active: boolean, situation: string): number {
+  if (!active) return 3;
+  if (isInField(situation)) return 0;
+  return situationKey(situation) === 'EM_PREPARACAO' ? 1 : 2;
 }
 
 interface TeamAggregate {
@@ -954,6 +968,7 @@ interface CurrentRowSummary {
   teams: string[];
   municipalityKey: string;
   neighborhoodKey: string;
+  situation: string;
   affected: number;
   duration: number | null;
 }
@@ -999,7 +1014,7 @@ export async function getTeamsOverview(options: TeamsOverviewOptions = {}): Prom
   const snapshotTime = new Map(snapshots.map((s) => [s.id, s.collectedAt]));
   const rows = incremental
     ? await dbQuery<Row>(`
-        SELECT snapshot_id, number, neighborhood_key, municipality_key, affected, duration_hours, teams_json
+        SELECT snapshot_id, number, neighborhood_key, municipality_key, affected, duration_hours, teams_json, situation
         FROM occurrences
         WHERE teams_count > 0 AND snapshot_id > ? AND snapshot_id <= ?
         ORDER BY snapshot_id ASC
@@ -1007,7 +1022,7 @@ export async function getTeamsOverview(options: TeamsOverviewOptions = {}): Prom
     : previous && previous.snapshotId === snapshot.id
       ? []
       : await dbQuery<Row>(`
-          SELECT snapshot_id, number, neighborhood_key, municipality_key, affected, duration_hours, teams_json
+          SELECT snapshot_id, number, neighborhood_key, municipality_key, affected, duration_hours, teams_json, situation
           FROM occurrences WHERE teams_count > 0 ORDER BY snapshot_id ASC
         `);
 
@@ -1025,7 +1040,7 @@ export async function getTeamsOverview(options: TeamsOverviewOptions = {}): Prom
     const affected = Number(row.affected);
     const duration = row.duration_hours === null || row.duration_hours === undefined ? null : Number(row.duration_hours);
     const teams = parseTeamsJson(row.teams_json);
-    if (isCurrent) currentRows.push({ teams, municipalityKey, neighborhoodKey, affected, duration });
+    if (isCurrent) currentRows.push({ teams, municipalityKey, neighborhoodKey, situation: String(row.situation), affected, duration });
 
     for (const team of teams) {
       let agg = aggregates.get(team);
@@ -1070,8 +1085,9 @@ export async function getTeamsOverview(options: TeamsOverviewOptions = {}): Prom
       durationCount += 1;
     }
     for (const team of row.teams) {
-      const current = currentByTeam.get(team) ?? { occurrences: 0, affected: 0, regions: new Set<string>() };
+      const current = currentByTeam.get(team) ?? { occurrences: 0, inField: 0, affected: 0, regions: new Set<string>() };
       current.occurrences += 1;
+      if (isInField(row.situation)) current.inField += 1;
       current.affected += row.affected;
       current.regions.add(row.neighborhoodKey);
       currentByTeam.set(team, current);
@@ -1087,6 +1103,7 @@ export async function getTeamsOverview(options: TeamsOverviewOptions = {}): Prom
       team,
       active: Boolean(current?.occurrences),
       currentOccurrences: current?.occurrences ?? 0,
+      fieldOccurrences: current?.inField ?? 0,
       currentAffected: current?.affected ?? 0,
       currentRegions: current?.regions.size ?? 0,
       totalOccurrences: agg.numbers.size,
@@ -1100,6 +1117,7 @@ export async function getTeamsOverview(options: TeamsOverviewOptions = {}): Prom
 
   list.sort(
     (a, b) =>
+      Number(b.fieldOccurrences > 0) - Number(a.fieldOccurrences > 0) ||
       Number(b.active) - Number(a.active) ||
       b.currentOccurrences - a.currentOccurrences ||
       b.totalOccurrences - a.totalOccurrences ||
@@ -1385,10 +1403,10 @@ export async function getTeamDetail(teamParam: string): Promise<TeamDetailRespon
     });
   }
 
-  current.sort((a, b) => b.affected - a.affected || a.number.localeCompare(b.number));
+  current.sort((a, b) => occurrenceRank(true, a.situation) - occurrenceRank(true, b.situation) || b.affected - a.affected || a.number.localeCompare(b.number));
   occurrences.sort(
     (a, b) =>
-      Number(b.active) - Number(a.active) ||
+      occurrenceRank(a.active, a.situation) - occurrenceRank(b.active, b.situation) ||
       b.lastSeenAt.localeCompare(a.lastSeenAt) ||
       b.affected - a.affected ||
       a.number.localeCompare(b.number),
@@ -1404,6 +1422,7 @@ export async function getTeamDetail(teamParam: string): Promise<TeamDetailRespon
     neighborhood: string;
     occurrences: number;
     currentOccurrences: number;
+    fieldOccurrences: number;
     affectedSum: number;
     chiSum: number;
     chiCount: number;
@@ -1423,6 +1442,7 @@ export async function getTeamDetail(teamParam: string): Promise<TeamDetailRespon
         neighborhood: occ.neighborhood,
         occurrences: 0,
         currentOccurrences: 0,
+        fieldOccurrences: 0,
         affectedSum: 0,
         chiSum: 0,
         chiCount: 0,
@@ -1435,6 +1455,7 @@ export async function getTeamDetail(teamParam: string): Promise<TeamDetailRespon
     }
     place.occurrences += 1;
     if (occ.active) place.currentOccurrences += 1;
+    if (occ.active && isInField(occ.situation)) place.fieldOccurrences += 1;
     place.affectedSum += occ.affected;
     place.chiSum += occ.chi;
     place.chiCount += 1;
@@ -1453,19 +1474,28 @@ export async function getTeamDetail(teamParam: string): Promise<TeamDetailRespon
       neighborhood: place.neighborhood,
       occurrences: place.occurrences,
       currentOccurrences: place.currentOccurrences,
+      fieldOccurrences: place.fieldOccurrences,
       affectedSum: place.affectedSum,
       avgChi: place.chiCount ? place.chiSum / place.chiCount : 0,
       avgDurationHours: place.durationCount ? place.durationSum / place.durationCount : null,
       firstSeenAt: place.firstSeenAt,
       lastSeenAt: place.lastSeenAt,
     }))
-    .sort((a, b) => b.occurrences - a.occurrences || b.currentOccurrences - a.currentOccurrences || b.lastSeenAt.localeCompare(a.lastSeenAt) || a.neighborhood.localeCompare(b.neighborhood));
+    .sort(
+      (a, b) =>
+        Number(b.fieldOccurrences > 0) - Number(a.fieldOccurrences > 0) ||
+        b.occurrences - a.occurrences ||
+        b.currentOccurrences - a.currentOccurrences ||
+        b.lastSeenAt.localeCompare(a.lastSeenAt) ||
+        a.neighborhood.localeCompare(b.neighborhood),
+    );
 
   const durations = occurrences.map((o) => o.durationHours).filter((v): v is number => v !== null);
   const summary: TeamSummary = {
     team,
     active: current.length > 0,
     currentOccurrences: current.length,
+    fieldOccurrences: current.filter((occ) => isInField(occ.situation)).length,
     currentAffected: current.reduce((sum, occ) => sum + occ.affected, 0),
     currentRegions: new Set(current.map((occ) => occ.neighborhoodKey)).size,
     totalOccurrences: occurrences.length,

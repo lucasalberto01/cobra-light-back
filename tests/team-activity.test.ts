@@ -94,6 +94,12 @@ describe('equipes: carga ao longo do tempo e reentradas', () => {
       ['entered', T1, '2001', 1],
     ]);
 
+    // A ocorrência 2003 está em execução e ativa: fica sempre antes do histórico encerrado.
+    expect(x1.occurrences.map((o) => o.number)).toEqual(['2003', '2001']);
+    expect(x1.team.fieldOccurrences).toBe(1);
+    expect(x1.places.find((p) => p.neighborhood === 'GAVEA')).toMatchObject({ fieldOccurrences: 0 });
+    expect(x1.places.find((p) => p.neighborhood === 'CENTRO')).toMatchObject({ fieldOccurrences: 1 });
+
     const x2 = await analytics.getTeamDetail('X2');
     expect(x2.movementCounts).toEqual({ entries: 1, exits: 1 });
     expect(x2.movements.map((m) => [m.type, m.at, m.snapshotId])).toEqual([
