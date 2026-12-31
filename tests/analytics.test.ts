@@ -440,6 +440,27 @@ describe('ocorrências', () => {
     expect(numbers(byReported.items)).toEqual(['1005', '1003', '1002', '1001']);
   });
 
+  it('ordena por situação (ordem do fluxo) e por tipo', async () => {
+    const bySituation = await analytics.getOccurrences({ snapshotId: 2, sort: 'situation', order: 'asc' });
+    expect(numbers(bySituation.items)).toEqual(['1002', '1005', '1001', '1003']);
+    const bySituationDesc = await analytics.getOccurrences({ snapshotId: 2, sort: 'situation', order: 'desc' });
+    expect(numbers(bySituationDesc.items)).toEqual(['1003', '1001', '1002', '1005']);
+
+    // Insere uma ocorrência programada temporária para comprovar a ordem alfabética do tipo.
+    await dbRun(`INSERT INTO occurrences (
+        snapshot_id, number, municipality_key, municipality, neighborhood_key, neighborhood, type, situation,
+        affected, reported_at, duration_hours, chi, teams_count, teams_json, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [3, '1098', 'RIO DE JANEIRO', 'RIO DE JANEIRO', 'RIO DE JANEIRO|GAVEA', 'GAVEA', 'PROGRAMADA', 'EM PREPARACAO', 1, '2026-12-31T16:40:00.000Z', 0.2, 1, 0, '[]', 'Normal']);
+    try {
+      const typeAsc = await analytics.getOccurrences({ snapshotId: 3, sort: 'type', order: 'asc' });
+      expect(numbers(typeAsc.items)).toEqual(['1002', '1003', '1001', '1005', '1098']);
+      const typeDesc = await analytics.getOccurrences({ snapshotId: 3, sort: 'type', order: 'desc' });
+      expect(numbers(typeDesc.items)).toEqual(['1098', '1002', '1003', '1001', '1005']);
+    } finally {
+      await dbRun("DELETE FROM occurrences WHERE snapshot_id = 3 AND number = '1098'");
+    }
+  });
+
   it('filtra por município, bairro, situação, tipo, equipe, impacto mínimo e busca textual', async () => {
     expect((await analytics.getOccurrences({ snapshotId: 2, municipality: 'RIO DE JANEIRO' })).total).toBe(4);
     expect((await analytics.getOccurrences({ snapshotId: 2, municipality: 'NITEROI' })).total).toBe(0);

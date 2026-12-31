@@ -421,6 +421,12 @@ const OCCURRENCE_SORTS: Record<string, { col: string; extra: string }> = {
   reported: { col: '(reported_at IS NULL), reported_at', extra: ', affected DESC' },
   chi: { col: 'chi', extra: ', affected DESC' },
   number: { col: 'number', extra: '' },
+  // Ordem do fluxo: preparação → deslocamento → execução → finalizadas.
+  situation: {
+    col: "CASE UPPER(REPLACE(TRIM(situation), ' ', '_')) WHEN 'EM_PREPARACAO' THEN 1 WHEN 'EM_DESLOCAMENTO' THEN 2 WHEN 'EM_EXECUCAO' THEN 3 WHEN 'CONCLUIDA' THEN 4 WHEN 'NORMALIZADA' THEN 4 WHEN 'ENCERRADA' THEN 4 ELSE 5 END",
+    extra: ', affected DESC',
+  },
+  type: { col: 'type', extra: ', affected DESC' },
 };
 
 export async function getOccurrences(query: OccurrenceQuery = {}): Promise<OccurrencesResponse> {
