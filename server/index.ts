@@ -23,6 +23,7 @@ import { getCollectorState, startScheduler, stopScheduler, triggerManual, update
 import { subscribe } from './bus';
 import { validateThresholds, DEFAULT_THRESHOLDS } from '../shared/impact';
 import { getLatestSnapshot } from './repo';
+import { getAdminToken, isAdmin, requireAdmin } from './auth';
 
 const PORT = Number(process.env.PORT ?? 8787);
 const HOST = process.env.HOST ?? '0.0.0.0';
@@ -48,7 +49,7 @@ app.use(
       callback(null, false);
     },
     methods: ['GET', 'POST', 'PUT', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Accept'],
+    allowedHeaders: ['Content-Type', 'Accept', 'Authorization', 'X-Admin-Token'],
     maxAge: 86_400,
   }),
 );
@@ -212,15 +213,18 @@ app.get('/api/system', asyncRoute((_req, res) => {
   res.json(getSystemInfo());
 }));
 
-app.get('/api/settings', asyncRoute((_req, res) => {
-  res.json({
-    intervalSeconds: getCollectorState().intervalSeconds,
-    thresholds: getThresholds(),
-    version: APP_VERSION,
-  });
+const settingsPayload = (req: Request) => ({
+  intervalSeconds: getCollectorState().intervalSeconds,
+  thresholds: getThresholds(),
+  version: APP_VERSION,
+  admin: { authorized: isAdmin(req), configured: Boolean(getAdminToken()) },
+});
+
+app.get('/api/settings', asyncRoute((req, res) => {
+  res.json(settingsPayload(req));
 }));
 
-app.put('/api/settings', asyncRoute((req, res) => {
+app.put('/api/settings', requireAdmin, asyncRoute((req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   if (body.intervalSeconds !== undefined) {
     const value = Number(body.intervalSeconds);
@@ -234,14 +238,10 @@ app.put('/api/settings', asyncRoute((req, res) => {
     if (!thresholds) throw new ApiError(400, 'Limites inválidos. Use valores crescentes: atenção ≤ elevado ≤ crítico ≤ extremo.');
     setSetting('impact_thresholds', thresholds);
   }
-  res.json({
-    intervalSeconds: getCollectorState().intervalSeconds,
-    thresholds: getThresholds(),
-    version: APP_VERSION,
-  });
+  res.json(settingsPayload(req));
 }));
 
-app.post('/api/collect', asyncRoute(async (_req, res) => {
+app.post('/api/collect', requireAdmin, asyncRoute(async (_req, res) => {
   const trigger = triggerManual();
   if (!trigger.started) {
     const message =

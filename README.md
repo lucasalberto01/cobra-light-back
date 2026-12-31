@@ -6,7 +6,8 @@ Este repositório é **somente backend**. O dashboard fica no repositório separ
 
 - **Stack:** Node.js 22.5+ (recomendado 24), TypeScript, Express 5, `node:sqlite`, SSE.
 - **Fontes:** APIs públicas do [Mapa de Ocorrências da Light](https://mapa-ocorrencias.light.com.br/) (REN 1137) + GeoJSON oficial de bairros.
-- **Testes:** Vitest — 5 arquivos, 41 testes.
+- **Testes:** Vitest — 6 arquivos, 44 testes.
+- **Acesso:** leitura pública; coletas manuais e alterações de configuração exigem `ADMIN_TOKEN` (veja [Configurações](#configurações)).
 
 ---
 
@@ -60,6 +61,7 @@ Copie `.env.example` para `.env` se necessário. O arquivo é lido por `server/e
 | `DATABASE_PATH` | `./data/cobra-light.db` | Caminho do arquivo SQLite |
 | `CORS_ORIGINS` | `*` | Origens do frontend permitidas, separadas por vírgula. Em produção use a URL exata do frontend |
 | `LIGHT_BASE_URL` | `https://mapa-ocorrencias.light.com.br` | Base das fontes oficiais |
+| `ADMIN_TOKEN` | vazio | Token das ações administrativas (`POST /api/collect` e `PUT /api/settings`). **Obrigatório em produção pública.** Sem ele, apenas requisições locais (loopback) podem administrar. Aceito em `Authorization: Bearer <token>` ou `X-Admin-Token` |
 
 ---
 
@@ -190,7 +192,7 @@ Padrões: `atenção ≥ 1`, `elevado ≥ 25`, `crítico ≥ 100`, `extremo ≥ 
 ## Testes
 
 ```bash
-npm test             # Vitest: 5 arquivos, 41 testes
+npm test             # Vitest: 6 arquivos, 44 testes
 npm run test:watch
 npm run typecheck
 npm run verify       # typecheck + testes + build de produção
@@ -203,6 +205,7 @@ npm run verify       # typecheck + testes + build de produção
 | `tests/transform.test.ts` | Unidade | Normalização de um bundle da Light: datas de Brasília → UTC, dedupe de ocorrências por número, fallback pela lista de bairros, agregação de grafias colidentes, aliases, bairros sem polígono, equipes derivadas e métricas de consistência |
 | `tests/diff.test.ts` | Unidade | Motor de eventos: estado, novas, saída da lista ativa, avanço/retrocesso de situação, clientes, equipes (reforço, redução e realocação), pioras/melhoras por município e bairro, limite de 6 por lado e ausência de eventos no baseline |
 | `tests/analytics.test.ts` | Integração | SQLite temporário semeado com 3 coletas: séries e downsample, overview, regiões e detalhe, diff entre coletas, filtros/paginação/ordenação de ocorrências, histórico individual, paginação por cursor de eventos, contagens do sistema e opções de snapshot |
+| `tests/auth.test.ts` | Unidade | Comparação de tokens em tempo constante, extração de `Authorization`/`X-Admin-Token`, bloqueio remoto sem `ADMIN_TOKEN` (somente loopback) e exigência do token correto quando configurado |
 
 O teste de integração define `DATABASE_PATH` para um diretório temporário **antes** de importar o módulo de banco; o banco de desenvolvimento nunca é tocado. Cada arquivo roda em um worker isolado do Vitest. Não há Selenium, Playwright, Puppeteer ou automação de navegador.
 
@@ -225,7 +228,11 @@ O backend é um serviço **Git web** (buildpack Node/Paketo). O frontend é um `
 CORS_ORIGINS=https://URL-DO-SEU-FRONTEND
 COLLECT_INTERVAL_SECONDS=60
 DISABLE_COLLECTOR=0
+# Gere um valor aleatório: node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"
+ADMIN_TOKEN=COLE-UM-TOKEN-LONGO-E-ALEATORIO
 ```
+
+O dashboard é público e somente leitura. Sem `ADMIN_TOKEN`, apenas requisições loopback (desenvolvimento local) conseguem chamar `POST /api/collect` e `PUT /api/settings` — em produção esses endpoints ficam bloqueados com `401`. No frontend, o token é informado na tela **Fontes e coleta** e fica apenas no `sessionStorage` da aba.
 
 5. No frontend, defina `VITE_API_URL=https://URL-DESTE-BACKEND` antes do build.
 
